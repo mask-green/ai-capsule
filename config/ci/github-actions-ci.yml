@@ -32,6 +32,7 @@ jobs:
           bash -n containers/workspace/open-url-hint
           bash -n relay/ip-pin-watchdog.sh
           bash -n tests/e2e_and_killswitch.sh
+          bash -n tests/hermetic_killswitch_audit.sh
           sh -n containers/gateway/entrypoint.sh
           sh -n containers/tproxy/entrypoint.sh
 
@@ -62,5 +63,23 @@ jobs:
           print("Pure-English repository check PASSED.")
           PY
 
-      - name: Run unit test suite
+      - name: Run 30/30 unit & adversarial Red-Team bypass suite
         run: python3 -m unittest discover -s tests -v
+
+      - name: Run zero-token operational doctor diagnostic
+        run: ./bin/capsule-us doctor
+
+  hermetic-docker-killswitch-e2e:
+    name: Hermetic Docker NetNS & Kill-Switch Fault Injection
+    needs: lint-and-test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build images & execute zero-token hermetic kill-switch lab
+        run: |
+          docker build --build-arg TARGETARCH=amd64 -t claude-us-gateway:local containers/gateway
+          docker build --build-arg TARGETARCH=amd64 -t claude-us-tproxy:local containers/tproxy
+          docker build -t claude-us-workspace:local containers/workspace
+          ./tests/hermetic_killswitch_audit.sh

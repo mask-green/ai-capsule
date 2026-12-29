@@ -88,7 +88,7 @@ SETTINGS_BYPASS_ENV_RE = re.compile(r'"(?:CLAUDE_CONFIG_DIR|CLAUDE_CODE_PERSONAL
 REAL_BIN_CMD = re.compile(r"\bclaude-real\b|claude-code/bin/claude\.exe\b", re.IGNORECASE)
 GUARD_OVERRIDE_ENV = re.compile(r"\bCLAUDE_ALLOW_[A-Z_]+_ONCE\b")
 HEADLESS_CLI_CMD = re.compile(
-    r"(?:^|[\s;&|()`$/=])(?:claude(?:-real|\.exe)?|@anthropic-ai/claude-code)(?=\s)[^\n;|&]*?\s"
+    r"""(?:^|[\s;&|()`$/='"])(?:claude(?:-real|\.exe)?|@anthropic-ai/claude-code)(?=\s)[^\n;|&]*?\s"""
     r"(?:-p\b|-[A-Za-z]*p[A-Za-z]*\b|--print\b|--output-format\b|--input-format\b|--sdk-url\b)"
 )
 USER_CLAUDE_DIR = "/home/dev/.claude"

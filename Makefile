@@ -1,6 +1,6 @@
 SHELL := /bin/bash
 
-.PHONY: help init config build up down check test e2e lint
+.PHONY: help init config build up down check check-core doctor test audit-hermetic e2e lint
 
 help: ## Show available targets
 	@awk 'BEGIN {FS = ":.*##"; printf "\nUsage:\n  make \033[36m<target>\033[0m\n\nTargets:\n"} /^[a-zA-Z0-9_-]+:.*?##/ { printf "  \033[36m%-14s\033[0m %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
@@ -23,17 +23,27 @@ down: ## Stop capsule containers (refuses if an interactive session is active)
 check: ## Run the full 28/28 security, network, and workspace hygiene audit
 	./bin/capsule-us check
 
+check-core: ## Audit mandatory container, kernel kill-switch & guard invariants (skip optional host browser)
+	./bin/capsule-us check --core
+
+doctor: ## Run zero-token diagnostic check with human-readable causes and remediation commands
+	./bin/capsule-us doctor
+
 lint: ## Validate Bash/POSIX shell syntax and compile Python modules
 	bash -n bin/capsule-us bin/capsule-us-browser bin/capsule-us-daily-audit \
 		containers/workspace/claude-cli-guard containers/workspace/entrypoint.sh \
-		containers/workspace/open-url-hint relay/ip-pin-watchdog.sh tests/e2e_and_killswitch.sh
+		containers/workspace/open-url-hint relay/ip-pin-watchdog.sh \
+		tests/e2e_and_killswitch.sh tests/hermetic_killswitch_audit.sh
 	sh -n containers/gateway/entrypoint.sh containers/tproxy/entrypoint.sh
 	python3 -m py_compile containers/workspace/content-guard.py \
 		scripts/generate_gateway_config.py scripts/init_identity.py \
 		scripts/diff_cli_flags.py tests/test_guards.py tests/test_redteam_adversarial.py
 
-test: lint ## Run offline unit tests for content-guard, CLI wrapper, and config renderer
+test: lint ## Run 30/30 offline unit & adversarial Red-Team bypass tests (0 network calls)
 	python3 -m unittest discover -s tests -v
+
+audit-hermetic: ## Run isolated zero-token Docker netns, CapEff=0 & pkill-xray fault-injection lab
+	./tests/hermetic_killswitch_audit.sh
 
 e2e: ## Run live 3-container E2E and active `pkill xray` kill-switch verification
 	./tests/e2e_and_killswitch.sh

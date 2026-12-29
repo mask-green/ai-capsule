@@ -2,7 +2,9 @@
 
 ## 1. Threat Model & Scope Matrix
 
-**AI Capsule** (`v1.5.0`) is a fail-closed local container boundary, kernel network router, and workspace hygiene suite for running interactive AI CLI agents and a companion isolated browser on macOS.
+**AI Capsule** (`v1.5.1`) is a fail-closed local container boundary, kernel network router, and workspace hygiene suite for running interactive AI CLI agents and a companion isolated browser on macOS.
+
+For the complete 22-vector control-to-test mapping across network fault injection, capability/socket boundaries, CLI env existence checks, and content/git evasions, see **[`docs/BYPASS_MATRIX.md`](docs/BYPASS_MATRIX.md)**.
 
 In accordance with defense-in-depth engineering practice, AI Capsule distinguishes strictly between **deterministic in-scope guarantees** (enforced by kernel netfilter rules, mount topology, and binary/hook guards) and **explicit non-goals / out-of-scope assumptions**.
 
@@ -46,13 +48,21 @@ This launches a disposable headless profile over `127.0.0.1:18085` to assert `na
 
 ---
 
-## 3. Running the Verification & Adversarial Test Suites
+## 3. Running the Zero-Token Verification & Adversarial Test Suites
+
+Reviewers can evaluate AI Capsule safely in an isolated test network without real OAuth tokens, external relays, or private repositories:
 
 ```bash
-# Offline syntax, pure-English policy, unit tests & 8 adversarial Red-Team bypass tests (25/25, 0 network calls)
+# 1. Offline syntax, pure-English policy, unit tests & 13 adversarial Red-Team bypass tests (30/30, 0 network calls)
 make test
 
-# Live 3-container E2E + active `pkill -x xray` packet-drop & recovery verification
+# 2. Operational diagnostic with clear root-cause & 1-line remediation hints (0 tokens)
+./bin/capsule-us doctor
+
+# 3. Hermetic 5-container Docker lab: live TPROXY, CapEff=0, docker.sock=0, SSRF block & dual `pkill -x xray` fault injection (0 external traffic)
+make audit-hermetic
+
+# 4. Live upstream E2E + active `pkill -x xray` verification (once upstream relay/SOCKS5 is configured)
 make e2e
 ```
 

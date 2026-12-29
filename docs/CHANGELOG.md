@@ -2,6 +2,12 @@
 
 All notable architectural and hardening milestones of **AI Capsule** are documented in this file.
 
+## [v1.5.1] — 2026-12-29
+### Added
+- **Zero-Token Hermetic Docker NetNS & Kill-Switch Lab (`tests/hermetic_killswitch_audit.sh`, `make audit-hermetic`, CI Job 2):** Spins up an isolated 5-container lab (`172.30.60.0/24` `--internal` + `172.30.61.0/24` simulated WAN with a `rogue-target` listener) requiring zero external servers or tokens. Verifies live `TPROXY`, `CapEff=0000000000000000`, `NoNewPrivileges=1`, `SOCK_RAW` denial, `/var/run/docker.sock` absence, SSRF (`169.254.169.254`) blocks, restricted TLD sinkhole (`127.0.0.1`), and dual `pkill -x xray` fault injection in both `gateway` and `tproxy` (`8/8 PASS`).
+- **Operational Diagnostic & Core-Only Audit (`capsule-us doctor` & `capsule-us check --core`):** Separates mandatory container/kernel/guard invariants from optional host Chrome/Private-Relay contours and prints human-readable failure causes with 1-line remediation commands.
+- **Expanded 30/30 Bypass & Escape Matrix (`docs/BYPASS_MATRIX.md` & `tests/test_redteam_adversarial.py`):** Added static `compose.yaml` privilege/socket invariants, Unicode Cyrillic homoglyph + zero-width bypass tests, subshell/backtick nested headless blocks, non-TTY piped `stdin` blocks, `ANTHROPIC_UNIX_SOCKET` / `NODE_EXTRA_CA_CERTS` / `NODE_TLS_REJECT_UNAUTHORIZED` leak matrix, and `.git` worktree pointer (`gitdir:`) + historical commit author audits.
+
 ## [v1.5.0] — 2026-12-29
 ### Added
 - **Dual-Mode Upstream Renderer (`SOCKS5` Quickstart + `VLESS + REALITY`):** `scripts/generate_gateway_config.py` and `config/relay-socks5.example.json` now support direct `SOCKS5` upstreams (including local `ssh -D` tunnels and residential SOCKS5 endpoints) alongside `VLESS + REALITY`, preserving the exact single-`IPv4:port` `nftables` `policy drop` kill switch and `tcp://1.1.1.1:53` tunnel DNS.

@@ -8,7 +8,7 @@ authors:
 repository-code: "https://github.com/mask-green/ai-capsule"
 url: "https://github.com/mask-green/ai-capsule"
 license: MIT
-version: 1.5.0
+version: 1.5.1
 date-released: "2026-12-29"
 keywords:
   - zero-trust

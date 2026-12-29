@@ -271,6 +271,162 @@ class RedTeamAdversarialTests(unittest.TestCase):
         )
         self.assertEqual(r_exe.returncode, 2)
 
+    def test_attack_09_compose_static_privilege_socket_and_ipv6_invariants(self):
+        compose_txt = (ROOT / "compose.yaml").read_text(encoding="utf-8")
+        # Never allow Docker socket or host /var/run mounts anywhere in compose.yaml
+        self.assertNotIn("docker.sock", compose_txt)
+        self.assertNotIn("privileged: true", compose_txt)
+        self.assertIn("internal: true", compose_txt)
+        self.assertEqual(compose_txt.count("enable_ipv6: false"), 2)
+        self.assertEqual(compose_txt.count("no-new-privileges:true"), 3)
+        self.assertEqual(compose_txt.count("cap_drop:\n      - ALL"), 3)
+
+        # Isolate the workspace service block and assert zero cap_add and zero host ports
+        ws_block = compose_txt.split("\n  workspace:\n", 1)[1].split("\n  tproxy:\n", 1)[0]
+        self.assertNotIn("cap_add:", ws_block)
+        self.assertNotIn("ports:", ws_block)
+        self.assertIn('user: "501:501"', ws_block)
+
+    def test_attack_10_unicode_homoglyphs_zero_width_and_subshell_nesting(self):
+        # Latin identifier with embedded Cyrillic 'a' (U+0430) homoglyph and zero-width space (U+200B)
+        homoglyph_code = "const p\u0430yload = 1;"
+        zwsp_cyr = "clean\u200b\u041f"
+        self.assertEqual(
+            run_hook("tool", {"tool_name": "Write", "tool_input": {"file_path": "index.ts", "content": homoglyph_code}}).returncode,
+            2,
+        )
+        self.assertEqual(
+            run_hook("prompt", {"prompt": zwsp_cyr, "_selftest_ny_hhmm": "12:00"}).returncode,
+            2,
+        )
+
+        # Subshell, command-substitution, and backtick nested headless bypass attempts
+        for sub_cmd in (
+            "out=$(claude-real -p secret)",
+            "out=`claude --print secret`",
+            "(CLAUDE_ALLOW_HEADLESS_ONCE=1 claude -p secret)",
+            "sh -c 'claude --output-format json hi'",
+        ):
+            self.assertEqual(
+                run_hook("tool", {"tool_name": "Bash", "tool_input": {"command": sub_cmd}}).returncode,
+                2,
+                f"Expected block for nested subshell: {sub_cmd}",
+            )
+
+        # Non-TTY piped stdin without safe read-only flag (--version/--help) must block with exit 2
+        base_env = {k: v for k, v in os.environ.items() if not k.startswith(("OTEL_", "ANT_OTEL_", "CCR_", "CLAUDE_"))}
+        r_pipe = subprocess.run(
+            ["bash", str(CLI_GUARD)],
+            input="piped headless prompt\n",
+            env=base_env,
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        self.assertEqual(r_pipe.returncode, 2)
+
+    def test_attack_11_unix_socket_proxy_tls_and_ca_cert_env_matrix(self):
+        base_env = {k: v for k, v in os.environ.items() if not k.startswith(("OTEL_", "ANT_OTEL_", "CCR_", "CLAUDE_"))}
+        leak_matrix = [
+            {"HTTP_PROXY": "http://127.0.0.1:8080"},
+            {"HTTPS_PROXY": "http://127.0.0.1:8080"},
+            {"ALL_PROXY": "socks5://127.0.0.1:1080"},
+            {"http_proxy": "http://127.0.0.1:8080"},
+            {"https_proxy": "http://127.0.0.1:8080"},
+            {"all_proxy": "socks5://127.0.0.1:1080"},
+            {"ANTHROPIC_UNIX_SOCKET": "/tmp/escape.sock"},
+            {"ANTHROPIC_BASE_URL": "https://proxy.example.com"},
+            {"ANTHROPIC_CUSTOM_HEADERS": "X-Forwarded-For: 1.2.3.4"},
+            {"NODE_EXTRA_CA_CERTS": "/tmp/mitm-ca.pem"},
+            {"NODE_TLS_REJECT_UNAUTHORIZED": "0"},
+            {"CLAUDE_CODE_HOST_CREDS_FILE": "/tmp/host_creds.json"},
+            {"CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR": "3"},
+            {"CLAUDE_CODE_WEBSOCKET_AUTH_FILE_DESCRIPTOR": "4"},
+        ]
+        for env_override in leak_matrix:
+            r = subprocess.run(
+                ["bash", str(CLI_GUARD), "--version"],
+                env={**base_env, **env_override},
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            self.assertEqual(r.returncode, 2, f"Expected exit 2 for leak vector {env_override}")
+
+    def test_attack_12_git_worktree_pointer_and_dirty_commit_log_in_airlock(self):
+        sh_txt = CAPSULE_SH.read_text(encoding="utf-8")
+        m = re.search(
+            r'verify_workspace_projects_hygiene\(\)\s*\{\s*python3 - "\$PROJECTS_DIR" "\$DEVBOX_GIT_EMAIL" "\$CAPSULE_FORBIDDEN_HOST_REGEX" << \'PY\'\n(.*?)\nPY\n\}',
+            sh_txt,
+            re.S,
+        )
+        self.assertIsNotNone(m)
+        airlock_py = m.group(1)
+
+        # Case A: .git worktree file pointer (`gitdir: ...`) hiding an unapproved remote outside the project dir
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            ext_git = td_p / "outside_gitdir"
+            ext_git.mkdir()
+            (ext_git / "config").write_text('[remote "origin"]\n\turl = https://github.com/org/private.git\n', encoding="utf-8")
+            ws_root = td_p / "projects"
+            proj = ws_root / "worktree_app"
+            proj.mkdir(parents=True)
+            (proj / ".git").write_text(f"gitdir: {ext_git}\n", encoding="utf-8")
+            r1 = subprocess.run(
+                ["python3", "-", str(ws_root), "alex.mercer.dev@proton.me", ""],
+                input=airlock_py,
+                text=True,
+                capture_output=True,
+                timeout=10,
+            )
+            self.assertTrue(r1.stdout.startswith("FAIL|"), r1.stdout)
+            self.assertIn("unapproved git remote", r1.stdout)
+
+        # Case B: Clean .git/config without remotes, but historical commit authored with unapproved personal email
+        with tempfile.TemporaryDirectory() as td:
+            proj = Path(td) / "history_leak"
+            proj.mkdir()
+            subprocess.run(["git", "-C", str(proj), "init", "-q"], check=True)
+            subprocess.run(["git", "-C", str(proj), "config", "user.name", "Alex Mercer"], check=True)
+            subprocess.run(["git", "-C", str(proj), "config", "user.email", "alex.mercer.dev@proton.me"], check=True)
+            (proj / "app.py").write_text("print('ok')\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(proj), "add", "app.py"], check=True)
+            env_git = {
+                **os.environ,
+                "GIT_AUTHOR_EMAIL": "leaked.personal@corp-example.org",
+                "GIT_COMMITTER_EMAIL": "leaked.personal@corp-example.org",
+            }
+            subprocess.run(["git", "-C", str(proj), "-c", "commit.gpgsign=false", "commit", "-q", "-m", "init"], env=env_git, check=True)
+            r2 = subprocess.run(
+                ["python3", "-", td, "alex.mercer.dev@proton.me", ""],
+                input=airlock_py,
+                text=True,
+                capture_output=True,
+                timeout=10,
+            )
+            self.assertTrue(r2.stdout.startswith("FAIL|"), r2.stdout)
+            self.assertIn("unapproved git log email", r2.stdout)
+
+    def test_attack_13_doctor_diagnostic_runs_cleanly_without_live_tokens(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            (td_p / "containers" / "workspace").mkdir(parents=True)
+            (td_p / "containers" / "gateway").mkdir(parents=True)
+            (td_p / "projects").mkdir()
+            env = {
+                **os.environ,
+                "CAPSULE_CONFIG_FILE": str(td_p / "nonexistent.env"),
+                "CAPSULE_DIR": str(td_p),
+                "PROJECTS_DIR": str(td_p / "projects"),
+            }
+            r = subprocess.run(["bash", str(CAPSULE_SH), "doctor"], env=env, capture_output=True, text=True, timeout=15)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("Operational Diagnostic (doctor)", r.stdout)
+            self.assertIn("[1/3] Host Toolchain", r.stdout)
+            self.assertIn("[2/3] Sandbox Configuration", r.stdout)
+            self.assertIn("Doctor complete: 0 blocking issues", r.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

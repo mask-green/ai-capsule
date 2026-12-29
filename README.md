@@ -3,10 +3,10 @@
 </p>
 
 <p align="center">
-  <a href="tests/test_redteam_adversarial.py"><img src="https://img.shields.io/badge/unit%20%26%20red--team%20tests-25%2F25%20passing-10b981" alt="Unit and Red-Team Tests 25/25 Passing"/></a>
+  <a href="docs/BYPASS_MATRIX.md"><img src="https://img.shields.io/badge/unit%20%26%20red--team%20tests-30%2F30%20passing-10b981" alt="Unit and Red-Team Tests 30/30 Passing"/></a>
+  <a href="tests/hermetic_killswitch_audit.sh"><img src="https://img.shields.io/badge/hermetic%20kill--switch%20lab-8%2F8%20passing-10b981" alt="Hermetic Kill-Switch Lab 8/8 Passing"/></a>
   <a href="docs/AUDIT_28_CHECKS.md"><img src="https://img.shields.io/badge/security%20audit-28%2F28%20invariants-10b981" alt="28/28 Invariants"/></a>
   <a href="SECURITY.md"><img src="https://img.shields.io/badge/threat%20model-documented-6366f1" alt="Threat Model Documented"/></a>
-  <a href="docs/RESEARCH_FINDINGS.md"><img src="https://img.shields.io/badge/research-5%20field%20discoveries-f59e0b" alt="5 Field Discoveries"/></a>
   <a href="#quickstart"><img src="https://img.shields.io/badge/platform-macOS%20(arm64%20%2F%20x86__64)-0f172a" alt="macOS"/></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-3b82f6.svg" alt="MIT License"/></a>
 </p>
@@ -32,8 +32,12 @@ python3 scripts/diff_cli_flags.py /path/to/old/claude.exe /path/to/new/claude.ex
 # 3. Vet any candidate IPv4 across 4 independent fraud/ASN databases (>= 3/4 fail-closed consensus)
 ./bin/capsule-us vet-ip 198.51.100.42 --local
 
-# 4. Run the offline guard & PNG metadata chunk parser unit test suite (0 network calls)
+# 4. Run the 30/30 offline unit & adversarial Red-Team bypass suite (0 network calls)
 make test
+
+# 5. Diagnose host setup or run the zero-token hermetic 5-container Docker kill-switch lab (0 external traffic)
+./bin/capsule-us doctor
+make audit-hermetic
 ```
 
 ---
@@ -60,7 +64,7 @@ Full write-up: **[`docs/RESEARCH_FINDINGS.md`](docs/RESEARCH_FINDINGS.md)**
 
 ## How AI Capsule Compares
 
-| Capability | Shell `HTTP_PROXY` | Generic Docker Devbox | Antidetect Browsers | Cloud Remote Desktop | **AI Capsule (`v1.5.0`)** |
+| Capability | Shell `HTTP_PROXY` | Generic Docker Devbox | Antidetect Browsers | Cloud Remote Desktop | **AI Capsule (`v1.5.1`)** |
 | :--- | :---: | :---: | :---: | :---: | :---: |
 | **Zero `*_PROXY` Env Leakage (Kernel `TPROXY`)** | No | No | N/A | Yes | **Yes** |
 | **Dual Independent `nftables` Kill Switches (v4+v6)** | No | No | No | No | **Yes (`tproxy` + `gateway`)** |
@@ -159,14 +163,16 @@ ai-capsule/
 │   └── diff_cli_flags.py                # Offline Bun symbol-table unpacker & env-flag diff auditor
 ├── docs/
 │   ├── ARCHITECTURE.md                  # Deep-dive engineering whitepaper
+│   ├── BYPASS_MATRIX.md                 # Formal 22-vector bypass & fault-injection test matrix
 │   ├── RESEARCH_FINDINGS.md             # 5 empirical discoveries from CLI & network red-teaming
 │   ├── AUDIT_28_CHECKS.md               # Complete 28/28 invariant matrix & remediation guide
 │   ├── IOS_COMPANION_SETUP.md           # Pairing iOS/iPadOS to the identical VLESS+REALITY egress
 │   └── CHANGELOG.md                     # Engineering release history
 └── tests/
     ├── test_guards.py                   # Offline unit & fresh-clone test suite
-    ├── test_redteam_adversarial.py      # Adversarial Red-Team symlink/zTXt-bomb/git-RCE bypass suite
-    └── e2e_and_killswitch.sh            # Live container E2E & active `pkill xray` kill-switch test
+    ├── test_redteam_adversarial.py      # Adversarial Red-Team symlink/socket/zTXt-bomb/git-RCE suite
+    ├── hermetic_killswitch_audit.sh     # Zero-token 5-container Docker netns & pkill-xray lab
+    └── e2e_and_killswitch.sh            # Live upstream E2E & active `pkill xray` kill-switch test
 ```
 
 ---
@@ -245,7 +251,8 @@ age-keygen 2>/dev/null | awk '
 | Command | Description |
 | :--- | :--- |
 | `capsule-us` | Run pre-flight checks and open an interactive `/bin/bash -l` shell inside `workspace` |
-| `capsule-us check` | Run all **28/28** network, firewall, browser, OAuth, and content-flow checks |
+| `capsule-us doctor` | Zero-token operational diagnostic separating core requirements from optional contours with 1-line fix hints |
+| `capsule-us check [--core]` | Run all **28/28** checks (or `--core` to audit mandatory container/kernel/guard invariants only) |
 | `capsule-us up` / `down` / `restart` | Manage container lifecycle (`down`/`restart` refuse if an interactive session is live) |
 | `capsule-us session` | Detect active `claude-real` PIDs inside `workspace` (exit `1` if active, `0` if idle) |
 | `capsule-us recreate` | Archive `/tmp` scratchpads via `age` and recreate `workspace` + `tproxy` together |
@@ -263,10 +270,11 @@ age-keygen 2>/dev/null | awk '
 ## Documentation
 
 - [**Architecture Whitepaper (`docs/ARCHITECTURE.md`)**](docs/ARCHITECTURE.md) — Packet flow, `TPROXY` + `MSS 1360` mechanics, EDNS alignment, GrowthBook `in process.env` analysis, PNG/JPEG/WebP chunk parsing, and 30-day OAuth refresh ceiling.
+- [**Formal Bypass & Fault-Injection Matrix (`docs/BYPASS_MATRIX.md`)**](docs/BYPASS_MATRIX.md) — Control-to-test mapping across `nftables` fault injection, capability/socket boundaries, CLI env overrides, and content/git evasions.
 - [**5 Field Discoveries (`docs/RESEARCH_FINDINGS.md`)**](docs/RESEARCH_FINDINGS.md) — Empirical findings from auditing compiled Bun CLI agents and multi-hop residential tunnels.
 - [**28/28 Audit Reference (`docs/AUDIT_28_CHECKS.md`)**](docs/AUDIT_28_CHECKS.md) — Complete specification and troubleshooting guide for every audit invariant.
 - [**iOS / iPadOS Companion Guide (`docs/IOS_COMPANION_SETUP.md`)**](docs/IOS_COMPANION_SETUP.md) — Pairing a mobile App Store contour (`Global` packet tunnel, Private Relay & CoreLocation locks, Keychain persistence).
-- [**Changelog (`docs/CHANGELOG.md`)**](docs/CHANGELOG.md) — Hardening milestones from `v1.0.0` through `v1.5.0`.
+- [**Changelog (`docs/CHANGELOG.md`)**](docs/CHANGELOG.md) — Hardening milestones from `v1.0.0` through `v1.5.1`.
 - [**Security Policy & Threat Model (`SECURITY.md`)**](SECURITY.md) — Formal In-Scope Guarantees vs. Explicit Out-of-Scope Non-Goals and vulnerability disclosure.
 
 ---
