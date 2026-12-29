@@ -35,7 +35,10 @@ python3 scripts/diff_cli_flags.py /path/to/old/claude.exe /path/to/new/claude.ex
 # 4. Run the 30/30 offline unit & adversarial Red-Team bypass suite (0 network calls)
 make test
 
-# 4. Diagnose setup (zero-secret output) & run full isolation regression suite + reproducible Markdown report
+# 4. Evaluate the live container UX, TPROXY & kill switch with ZERO external relay and ZERO tokens
+make demo
+
+# 5. Diagnose setup (zero-secret output) & generate a shareable security verification report
 ./bin/capsule-us doctor
 make security-test
 ```
@@ -251,7 +254,8 @@ age-keygen 2>/dev/null | awk '
 | Command | Description |
 | :--- | :--- |
 | `capsule-us` | Run pre-flight checks and open an interactive `/bin/bash -l` shell inside `workspace` |
-| `capsule-us doctor` | Zero-token operational diagnostic separating core requirements from optional contours with 1-line fix hints |
+| `capsule-us demo` | Launch a disposable zero-relay, zero-token evaluation sandbox & interactive walkthrough (`make demo`) |
+| `capsule-us doctor` | Zero-secret operational diagnostic separating core requirements from optional contours with 1-line fix hints |
 | `capsule-us check [--core]` | Run all **28/28** checks (or `--core` to audit mandatory container/kernel/guard invariants only) |
 | `capsule-us up` / `down` / `restart` | Manage container lifecycle (`down`/`restart` refuse if an interactive session is live) |
 | `capsule-us session` | Detect active `claude-real` PIDs inside `workspace` (exit `1` if active, `0` if idle) |

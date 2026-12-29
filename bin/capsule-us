@@ -1900,6 +1900,7 @@ PY_FLOW
 case "${1:-}" in
   status|check) run_full_check "${2:-full}" ;;
   doctor|diagnose) run_doctor ;;
+  demo) exec "${CAPSULE_DIR}/tests/demo_sandbox.sh" "${@:2}" ;;
   up|start) preflight_check ;;
   down|stop) require_no_active_session "${2:-}"; docker compose -f "$COMPOSE_FILE" stop ;;
   restart) require_no_active_session "${2:-}"; docker compose -f "$COMPOSE_FILE" restart; preflight_check ;;

@@ -20,6 +20,14 @@ In accordance with defense-in-depth engineering practice, AI Capsule distinguish
 | **Companion Browser WebRTC, DoH, Extension & Locale Drift** | `capsule-us-browser` pre-verifies SOCKS5 egress before opening a window, launches with clean `env -i`, `MAP * ~NOTFOUND`, `DoH=off`, `disable_non_proxied_udp`, `geolocation=2`, zero third-party extensions, and zero CDP automation flags in GUI mode. | `capsule-us check` (`#04`, `#06`, `#21`) + `capsule-us-browser --self-test` |
 | **Plaintext Credential Backup Exposure** | `capsule-us backup` streams `/home/dev` and `browser-profile` through `age` while keeping the private identity strictly inside macOS Keychain (`capsule-backup-age`). Missing `age` or recipient key aborts fail-closed. | `capsule-us backup` & `capsule-us-daily-audit` |
 
+### Trust Assumptions Across the 3 System Boundaries
+
+| Boundary | What AI Capsule Trusts | What AI Capsule Enforces & Limits |
+| :--- | :--- | :--- |
+| **1. macOS Host** | Host kernel integrity, user account & unlocked Keychain (`capsule-backup-age`), `/Applications/Google Chrome.app` binary, and operator curation of `PROJECTS_DIR`. | Pre-launch Airlock (`#11`) blocks host paths, localized filenames, EXIF/XMP metadata, `.git` RCE directives, and unapproved git remotes before mount; `capsule-us-browser` runs in an isolated `--user-data-dir` with clean `env -i` and `DoH=off` / `WebRTC UDP=off`. |
+| **2. Docker Desktop Linux VM** | LinuxKit VM hypervisor & kernel netfilter/namespace isolation (`Virtualization.framework`). | `workspace` drops all Linux capabilities (`CapEff=0000000000000000`, `NoNewPrivs=1`, `UID 501`), mounts zero Docker/host UNIX sockets, has zero host ports, and attaches solely to `claude_us_internal` (`internal: true`). `CAP_NET_ADMIN` is isolated in `tproxy` and `gateway` (`read_only: true`). |
+| **3. External Relay / Upstream Proxy** | Availability of the configured upstream endpoint and standard end-to-end TLS (`HTTPS`) certificate verification to destination APIs. | Upstream relay **cannot** read `/workspace` files, `/home/dev` OAuth vaults, or decrypt end-to-end `HTTPS` payloads (it observes only destination IPs/SNI and ciphertext sizes). If upstream egress IP drifts or drops, `ip-pin-watchdog.sh` (60s) and pre-flight IP pinning abort fail-closed; local `gateway` `nftables` prevents any direct-ISP fallback. |
+
 ### Explicit Non-Goals (Out of Scope)
 
 AI Capsule is **not** a substitute for hardware virtualization against untrusted kernel-exploit payloads. The following threats are outside its boundary:
@@ -48,22 +56,25 @@ This launches a disposable headless profile over `127.0.0.1:18085` to assert `na
 
 ---
 
-## 3. Running the Zero-Token Verification & Adversarial Test Suites
+## 3. Independent Reviewer Reproduction Protocol (Zero Relay, Zero Tokens)
 
-Reviewers can evaluate AI Capsule safely in an isolated test network without real OAuth tokens, external relays, or private repositories:
+Any external security reviewer can reproduce and verify AI Capsule's claims on a clean machine without configuring an upstream relay, providing OAuth tokens, or exposing private repositories:
 
 ```bash
-# 1. Offline syntax, pure-English policy, unit tests & 13 adversarial Red-Team bypass tests (30/30, 0 network calls)
+# 1. Interactive evaluation walkthrough (zero relay, zero tokens; leaves production profile untouched)
+make demo
+
+# 2. Offline syntax, pure-English policy, unit tests & 13 adversarial Red-Team bypass tests (30/30, 0 network calls)
 make test
 
-# 2. Operational diagnostic with clear root-cause & 1-line remediation hints (0 tokens)
+# 3. Operational diagnostic with redacted IPs & 1-line remediation hints (0 tokens)
 ./bin/capsule-us doctor
 
-# 3. Full regression suite (lint + 30/30 unit/Red-Team + 8/8 live Docker kill-switch lab)
-#    Emits a zero-secret, reviewer-ready report to logs/security-verification-report.md
+# 4. Full regression suite (lint + 30/30 unit/Red-Team + 8/8 live Docker kill-switch lab)
+#    Emits a zero-secret, shareable report to logs/security-verification-report.md
 make security-test
 
-# 4. Live upstream E2E + active `pkill -x xray` verification (once upstream relay/SOCKS5 is configured)
+# 5. Live upstream E2E + active `pkill -x xray` verification (once upstream relay/SOCKS5 is configured)
 make e2e
 ```
 

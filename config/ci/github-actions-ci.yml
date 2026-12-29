@@ -33,6 +33,7 @@ jobs:
           bash -n relay/ip-pin-watchdog.sh
           bash -n tests/e2e_and_killswitch.sh
           bash -n tests/hermetic_killswitch_audit.sh
+          bash -n tests/demo_sandbox.sh
           sh -n containers/gateway/entrypoint.sh
           sh -n containers/tproxy/entrypoint.sh
 
@@ -83,4 +84,5 @@ jobs:
           docker build --build-arg TARGETARCH=amd64 -t claude-us-gateway:local containers/gateway
           docker build --build-arg TARGETARCH=amd64 -t claude-us-tproxy:local containers/tproxy
           docker build -t claude-us-workspace:local containers/workspace
+          ./bin/capsule-us demo --walkthrough
           make security-test

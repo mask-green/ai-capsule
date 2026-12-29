@@ -1,6 +1,6 @@
 SHELL := /bin/bash
 
-.PHONY: help init config build up down check check-core doctor test audit-hermetic security-test e2e lint
+.PHONY: help init config build up down check check-core doctor demo test audit-hermetic security-test e2e lint
 
 help: ## Show available targets
 	@awk 'BEGIN {FS = ":.*##"; printf "\nUsage:\n  make \033[36m<target>\033[0m\n\nTargets:\n"} /^[a-zA-Z0-9_-]+:.*?##/ { printf "  \033[36m%-14s\033[0m %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
@@ -29,11 +29,14 @@ check-core: ## Audit mandatory container, kernel kill-switch & guard invariants 
 doctor: ## Run zero-token diagnostic check with human-readable causes and remediation commands
 	./bin/capsule-us doctor
 
+demo: ## Launch zero-relay, zero-token interactive evaluation sandbox without touching production profile
+	./tests/demo_sandbox.sh
+
 lint: ## Validate Bash/POSIX shell syntax and compile Python modules
 	bash -n bin/capsule-us bin/capsule-us-browser bin/capsule-us-daily-audit \
 		containers/workspace/claude-cli-guard containers/workspace/entrypoint.sh \
 		containers/workspace/open-url-hint relay/ip-pin-watchdog.sh \
-		tests/e2e_and_killswitch.sh tests/hermetic_killswitch_audit.sh
+		tests/e2e_and_killswitch.sh tests/hermetic_killswitch_audit.sh tests/demo_sandbox.sh
 	sh -n containers/gateway/entrypoint.sh containers/tproxy/entrypoint.sh
 	python3 -m py_compile containers/workspace/content-guard.py \
 		scripts/generate_gateway_config.py scripts/init_identity.py \
