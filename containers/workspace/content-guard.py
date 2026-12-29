@@ -15,6 +15,8 @@ Modes:
   tool   -> PreToolUse hook (denies the tool call, message shown to the model)
 Exit code 2 = block. Any internal error fails open (exit 0) so a guard bug never breaks a session.
 """
+from __future__ import annotations
+
 import hashlib
 import json
 import os

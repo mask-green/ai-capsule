@@ -128,7 +128,7 @@ if [[ -n "$EXISTING_PID" && "$INIT_ONLY" -eq 0 && "$HEADLESS_MODE" -eq 0 ]]; the
   [[ ${#URLS[@]} -eq 0 ]] && URLS=("https://claude.ai")
   env -i HOME="$HOME" USER="${USER:-dev}" LOGNAME="${LOGNAME:-${USER:-dev}}" PATH="$PATH" \
     TZ="America/New_York" LANG="en_US.UTF-8" LC_ALL="en_US.UTF-8" ${TMPDIR:+TMPDIR="$TMPDIR"} \
-    "$CHROME_BIN" "${CHROME_GUI_ARGS[@]}" "${URLS[@]}" </dev/null >/dev/null 2>&1 || true
+    "$CHROME_BIN" "${CHROME_GUI_ARGS[@]}" ${URLS[@]+"${URLS[@]}"} </dev/null >/dev/null 2>&1 || true
   osascript -l JavaScript -e '
     ObjC.import("AppKit");
     function run(argv) {
@@ -378,7 +378,7 @@ fi
 
 echo -e "${GREEN}${BOLD}Launching Sterile Chrome${NC} | IP: ${BOLD}${ACTUAL_IP}${NC} (${ACTUAL_CITY}, ${ACTUAL_ORG}) | Locale: en-US | TZ: America/New_York"
 
-python3 - "$CHROME_BIN" "${CHROME_GUI_ARGS[@]}" "--" "${URLS[@]}" << 'PY'
+python3 - "$CHROME_BIN" "${CHROME_GUI_ARGS[@]}" "--" ${URLS[@]+"${URLS[@]}"} << 'PY'
 import os, subprocess, sys, time
 from pathlib import Path
 

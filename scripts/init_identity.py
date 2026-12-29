@@ -6,6 +6,8 @@
 3. Optionally compiles custom forbidden infrastructure tokens into one-way salted SHA-256 16-hex prefixes
    (containers/workspace/marker-hashes.json) so zero plaintext infrastructure strings ever reside inside the container.
 """
+from __future__ import annotations
+
 import argparse
 import hashlib
 import json

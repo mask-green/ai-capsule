@@ -109,8 +109,10 @@ if [[ "${CLAUDE_ALLOW_HEADLESS_ONCE:-0}" != "1" ]]; then
 
   # 2b. Block MCP & plugin installation/eval subcommands, background agent managers,
   #     and accidental OAuth logout/re-login while a valid refreshToken exists (SMS 2FA lockout shield)
-  sub1="${pos_args[0]:-}"
-  sub2="${pos_args[1]:-}"
+  sub1=""
+  sub2=""
+  (( ${#pos_args[@]} >= 1 )) && sub1="${pos_args[0]}"
+  (( ${#pos_args[@]} >= 2 )) && sub2="${pos_args[1]}"
   if [[ "$sub1" == "agents" || "$sub1" == "respawn" ]]; then
     block_run "background agent session subcommand (claude ${sub1} is disabled here)"
   fi

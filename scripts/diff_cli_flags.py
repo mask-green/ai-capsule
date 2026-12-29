@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """Offline Bun symbol-table environment-flag extractor & diff auditor for Claude Code binaries.
 
-Splits packed symbol-table runs inside the compiled Bun executable (`claude.exe`) across 11 target prefixes
-so newly introduced telemetry, gateway, runner, cowork, OAuth, or sandbox override flags are caught BEFORE upgrading.
+Extracts boundary-delimited JS/symbol runs inside compiled Bun executables (`claude.exe` / native Mach-O / ELF)
+and splits packed run-togethers across 12 target prefixes while ignoring non-delimited length-prefix binary noise.
+Also transparently follows npm `cli-wrapper.cjs` / `claude-cli-guard` wrappers to the underlying binary.
 """
+from __future__ import annotations
+
 import argparse
 import pathlib
 import re
@@ -22,22 +25,46 @@ KEEP_PREFIXES = (
     "CLAUDE_RUNNER_",
     "CLAUDE_GATEWAY_",
     "CLAUDE_LOCAL_",
+    "CLAUDE_INTERNAL_",
+    "CLAUDE_TRUSTED_",
+    "CLAUDE_CHROME_",
+    "CLAUDE_AGENT_",
     "CLAUDE_PTY_",
     "ANT_OTEL_",
     "OTEL_",
     "CCR_",
     "ANTHROPIC_",
+    "DISABLE_",
 )
-SCAN_RE = re.compile(
-    rb"(?:CLAUDE_(?:CODE|REMOTE|COWORK|RUNNER|GATEWAY|LOCAL|PTY)_|ANT_OTEL_|OTEL_|CCR_|ANTHROPIC_)[A-Z0-9_]{2,160}"
+DELIM_SCAN_RE = re.compile(
+    rb'(?:(?<=[\x00"\'`.\s(\[{,:;=])|^)'
+    rb"((?:CLAUDE_(?:CODE|REMOTE|COWORK|RUNNER|GATEWAY|LOCAL|INTERNAL|TRUSTED|CHROME|AGENT|PTY)_|"
+    rb"ANT_OTEL_|OTEL_|CCR_|ANTHROPIC_|DISABLE_)[A-Z0-9_]{2,200})"
+    rb'(?=[\x00"\'`,.;:\s)\]}?=]|$)'
 )
+
+
+def resolve_target_binary(p: pathlib.Path) -> pathlib.Path:
+    real_p = p.resolve()
+    if real_p.is_file() and real_p.stat().st_size < 1_000_000:
+        # Follow npm package wrapper (cli-wrapper.cjs) -> bin/claude.exe or bin/claude
+        for cand in (
+            real_p.parent / "bin" / "claude.exe",
+            real_p.parent / "bin" / "claude",
+            pathlib.Path("/usr/local/bin/claude-real"),
+        ):
+            if cand.is_file() and cand.resolve() != real_p and cand.stat().st_size >= 1_000_000:
+                if real_p.name in ("cli-wrapper.cjs", "claude", "claude-cli-guard"):
+                    return cand.resolve()
+    return real_p
 
 
 def extract_flags(binary_path: pathlib.Path) -> set[str]:
-    raw = binary_path.read_bytes()
+    target = resolve_target_binary(binary_path)
+    raw = target.read_bytes()
     found: set[str] = set()
-    for m in SCAN_RE.finditer(raw):
-        s = m.group(0).decode("ascii", errors="ignore")
+    for m in DELIM_SCAN_RE.finditer(raw):
+        s = m.group(1).decode("ascii", errors="ignore")
         for part in SPLIT_RE.split(s):
             part = part.strip("_")
             if part.startswith(KEEP_PREFIXES) and 6 <= len(part) <= 72:

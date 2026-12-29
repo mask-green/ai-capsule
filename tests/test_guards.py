@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Pure-ASCII unit test suite for AI Capsule guards, config renderer, identity init, and symbol unpacker."""
+from __future__ import annotations
+
 import json
 import os
 import struct
@@ -168,12 +170,27 @@ class ContentGuardTests(unittest.TestCase):
             self.assertIn("ip daddr 203.0.113.10 tcp dport 8443 counter accept", out_n.read_text(encoding="utf-8"))
 
             b1, b2 = td_p / "bin1", td_p / "bin2"
-            b1.write_bytes(b"\x00CLAUDE_CODE_FOO_BAR\x00OTEL_EXPORTER_OTLP\x00")
-            b2.write_bytes(b"\x00CLAUDE_CODE_FOO_BARCLAUDE_CODE_NEW_SECRET_FLAGANT_OTEL_TEST_KEY\x00OTEL_EXPORTER_OTLP\x00")
+            b1.write_bytes(b'\x00CLAUDE_CODE_FOO_BAR\x00OTEL_EXPORTER_OTLP\x00\x11ANTHROPIC_API_KEYO\x01"ANTHROPIC_API_KEY"')
+            b2.write_bytes(b'\x00CLAUDE_CODE_FOO_BARCLAUDE_CODE_NEW_SECRET_FLAGANT_OTEL_TEST_KEY\x00OTEL_EXPORTER_OTLP\x00\x11ANTHROPIC_API_KEYO\x01"ANTHROPIC_API_KEY"')
             rd = subprocess.run(["python3", str(DIFF_FLAGS), str(b1), str(b2)], capture_output=True, text=True, timeout=10)
             self.assertEqual(rd.returncode, 0)
             self.assertIn("+ CLAUDE_CODE_NEW_SECRET_FLAG", rd.stdout)
             self.assertIn("+ ANT_OTEL_TEST_KEY", rd.stdout)
+            # Verify length-prefixed non-delimited trailing byte noise is ignored
+            r_list = subprocess.run(["python3", str(DIFF_FLAGS), str(b2)], capture_output=True, text=True, timeout=10)
+            self.assertIn("ANTHROPIC_API_KEY", r_list.stdout.splitlines())
+            self.assertNotIn("ANTHROPIC_API_KEYO", r_list.stdout.splitlines())
+
+            # Verify npm cli-wrapper.cjs auto-resolution to sibling bin/claude.exe
+            pkg_dir = td_p / "npm_pkg"
+            (pkg_dir / "bin").mkdir(parents=True)
+            wrapper_cjs = pkg_dir / "cli-wrapper.cjs"
+            wrapper_cjs.write_text("// npm wrapper\n", encoding="utf-8")
+            real_exe = pkg_dir / "bin" / "claude.exe"
+            real_exe.write_bytes(b"\x00" * 1_050_000 + b'"CLAUDE_CODE_FROM_WRAPPER_EXE"')
+            rw = subprocess.run(["python3", str(DIFF_FLAGS), str(wrapper_cjs)], capture_output=True, text=True, timeout=10)
+            self.assertEqual(rw.returncode, 0)
+            self.assertIn("CLAUDE_CODE_FROM_WRAPPER_EXE", rw.stdout.splitlines())
 
     def test_init_identity_generates_machine_id_and_salted_hashes(self):
         with tempfile.TemporaryDirectory() as td:

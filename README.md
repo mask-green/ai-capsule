@@ -163,7 +163,7 @@ ai-capsule/
 ### Prerequisites
 - **macOS 14+** (`Apple Silicon arm64` or `Intel x86_64`)
 - **Docker Desktop** (or compatible Linux VM runtime with `nftables` & `TPROXY` kernel support)
-- **Python 3.10+**, `jq`, `curl`, and [`age`](https://github.com/FiloSottile/age) (`brew install jq age`)
+- **Python 3.9+** (works out of the box with stock macOS Xcode `/usr/bin/python3` and `/bin/bash` 3.2), `jq`, `curl`, and [`age`](https://github.com/FiloSottile/age) (`brew install jq age`)
 - **Google Chrome** installed at `/Applications/Google Chrome.app` (for the companion browser contour)
 - A dedicated upstream `VLESS + REALITY` relay bound 1:1 to a clean residential ISP IPv4 address (see [`relay/`](relay/))
 

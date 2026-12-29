@@ -5,8 +5,8 @@
   "flow": "xtls-rprx-vision",
   "network": "raw",
   "fingerprint": "firefox",
-  "serverName": "www.microsoft.com",
+  "serverName": "addons.mozilla.org",
   "publicKey": "hSDwCYkwp1R0i33ctD73Wg2_Og0mOBr066SpjqqbTmo",
   "shortId": "0123456789abcdef",
-  "spiderX": "/en-us/"
+  "spiderX": "/en-US/firefox/"
 }

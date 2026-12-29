@@ -965,7 +965,7 @@ stage_next_image() {
   for ac in "${arg_cases[@]}"; do
     rc=0
     read -r -a ac_arr <<<"$ac"
-    docker run --rm --network none --entrypoint /usr/local/bin/claude claude-us-workspace:next "${ac_arr[@]}" >/dev/null 2>&1 || rc=$?
+    docker run --rm --network none --entrypoint /usr/local/bin/claude claude-us-workspace:next ${ac_arr[@]+"${ac_arr[@]}"} >/dev/null 2>&1 || rc=$?
     [[ "$rc" -eq 2 ]] || abort_killswitch "stage-next self-test failed on args '${ac}' (got rc=${rc}, expected 2)"
   done
 
@@ -1211,8 +1211,8 @@ if chrome_root.exists():
     c_hits = h_hits = s_hits = 0
     try: entries = sorted(chrome_root.iterdir())
     except OSError: entries = []
-    with tempfile.TemporaryDirectory(prefix="capsule-chrome-chk-", ignore_cleanup_errors=True) as tdir:
-        tpath = Path(tdir)
+    tpath = Path(tempfile.mkdtemp(prefix="capsule-chrome-chk-"))
+    try:
         for entry in entries:
             try: is_prof = entry.is_dir() and (entry.name == "Default" or entry.name.startswith("Profile "))
             except OSError: continue
@@ -1250,6 +1250,8 @@ if chrome_root.exists():
                     for nm in dnames + fnames:
                         if "claude.ai" in nm.lower() or "anthropic.com" in nm.lower():
                             s_hits += 1
+    finally:
+        shutil.rmtree(tpath, ignore_errors=True)
     if c_hits or h_hits or s_hits:
         bad.append(f"host_chrome_traces(cookies={c_hits},history={h_hits},storage={s_hits}->run 'capsule-us clean-host-chrome')")
     elif reg_running:

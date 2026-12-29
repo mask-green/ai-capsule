@@ -6,6 +6,8 @@ Enforces:
 - Local DNS sinkhole (127.0.0.1) + outbound blackhole for restricted TLDs and external IP-leak probes.
 - Tunnel-only TCP DNS (tcp://1.1.1.1:53) over VLESS+REALITY with TCP keepalive (30s/15s) and MSS=1360.
 """
+from __future__ import annotations
+
 import base64
 import ipaddress
 import json
