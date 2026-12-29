@@ -59,8 +59,9 @@ make test
 # 2. Operational diagnostic with clear root-cause & 1-line remediation hints (0 tokens)
 ./bin/capsule-us doctor
 
-# 3. Hermetic 5-container Docker lab: live TPROXY, CapEff=0, docker.sock=0, SSRF block & dual `pkill -x xray` fault injection (0 external traffic)
-make audit-hermetic
+# 3. Full regression suite (lint + 30/30 unit/Red-Team + 8/8 live Docker kill-switch lab)
+#    Emits a zero-secret, reviewer-ready report to logs/security-verification-report.md
+make security-test
 
 # 4. Live upstream E2E + active `pkill -x xray` verification (once upstream relay/SOCKS5 is configured)
 make e2e

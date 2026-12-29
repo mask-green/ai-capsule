@@ -427,6 +427,21 @@ class RedTeamAdversarialTests(unittest.TestCase):
             self.assertIn("[2/3] Sandbox Configuration", r.stdout)
             self.assertIn("Doctor complete: 0 blocking issues", r.stdout)
 
+            # Verify doctor redacts real private egress IPs & relay endpoints (zero secret leakage in bug reports)
+            (td_p / ".env").write_text("EXPECTED_IP=192.0.2.77\nEXPECTED_COUNTRY=US\n", encoding="utf-8")
+            (td_p / "config").mkdir()
+            (td_p / "config" / ".relay-client.json").write_text(
+                '{"protocol":"socks","address":"192.0.2.88","port":1080,"user":"secret_user","pass":"secret_pw"}\n',
+                encoding="utf-8",
+            )
+            r_red = subprocess.run(["bash", str(CAPSULE_SH), "doctor"], env=env, capture_output=True, text=True, timeout=15)
+            self.assertEqual(r_red.returncode, 0)
+            self.assertNotIn("192.0.2.77", r_red.stdout)
+            self.assertNotIn("192.0.2.88", r_red.stdout)
+            self.assertNotIn("secret_user", r_red.stdout)
+            self.assertNotIn("secret_pw", r_red.stdout)
+            self.assertIn("192.0.x.x", r_red.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,6 +1,6 @@
 SHELL := /bin/bash
 
-.PHONY: help init config build up down check check-core doctor test audit-hermetic e2e lint
+.PHONY: help init config build up down check check-core doctor test audit-hermetic security-test e2e lint
 
 help: ## Show available targets
 	@awk 'BEGIN {FS = ":.*##"; printf "\nUsage:\n  make \033[36m<target>\033[0m\n\nTargets:\n"} /^[a-zA-Z0-9_-]+:.*?##/ { printf "  \033[36m%-14s\033[0m %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
@@ -37,13 +37,17 @@ lint: ## Validate Bash/POSIX shell syntax and compile Python modules
 	sh -n containers/gateway/entrypoint.sh containers/tproxy/entrypoint.sh
 	python3 -m py_compile containers/workspace/content-guard.py \
 		scripts/generate_gateway_config.py scripts/init_identity.py \
-		scripts/diff_cli_flags.py tests/test_guards.py tests/test_redteam_adversarial.py
+		scripts/diff_cli_flags.py scripts/run_security_test.py \
+		tests/test_guards.py tests/test_redteam_adversarial.py
 
-test: lint ## Run 30/30 offline unit & adversarial Red-Team bypass tests (0 network calls)
+test: lint ## Run 31/31 offline unit & adversarial Red-Team bypass tests (0 network calls)
 	python3 -m unittest discover -s tests -v
 
 audit-hermetic: ## Run isolated zero-token Docker netns, CapEff=0 & pkill-xray fault-injection lab
 	./tests/hermetic_killswitch_audit.sh
+
+security-test: ## Run full isolation regressions (offline + hermetic Docker lab) & write zero-secret audit report
+	python3 scripts/run_security_test.py
 
 e2e: ## Run live 3-container E2E and active `pkill xray` kill-switch verification
 	./tests/e2e_and_killswitch.sh

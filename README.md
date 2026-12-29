@@ -35,9 +35,9 @@ python3 scripts/diff_cli_flags.py /path/to/old/claude.exe /path/to/new/claude.ex
 # 4. Run the 30/30 offline unit & adversarial Red-Team bypass suite (0 network calls)
 make test
 
-# 5. Diagnose host setup or run the zero-token hermetic 5-container Docker kill-switch lab (0 external traffic)
+# 4. Diagnose setup (zero-secret output) & run full isolation regression suite + reproducible Markdown report
 ./bin/capsule-us doctor
-make audit-hermetic
+make security-test
 ```
 
 ---

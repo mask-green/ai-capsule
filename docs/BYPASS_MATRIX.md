@@ -5,7 +5,7 @@ This document maps every network, privilege, socket, CLI, and content-evasion cl
 > **Zero-Token Audit Workflow:** Any reviewer can validate 100% of the controls below in an isolated test network without real OAuth tokens, real upstream relays, or private repositories:
 > ```bash
 > make test            # 30/30 offline unit + adversarial bypass tests (0 network calls)
-> make audit-hermetic  # 8/8 live Docker netns + nftables + pkill-xray fault-injection tests (0 external traffic)
+> make security-test   # Runs lint + 30/30 offline + 8/8 live Docker pkill-xray lab & writes logs/security-verification-report.md
 > ./bin/capsule-us doctor
 > ```
 

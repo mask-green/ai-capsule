@@ -43,6 +43,7 @@ jobs:
             scripts/generate_gateway_config.py \
             scripts/init_identity.py \
             scripts/diff_cli_flags.py \
+            scripts/run_security_test.py \
             tests/test_guards.py \
             tests/test_redteam_adversarial.py
 
@@ -77,9 +78,9 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Build images & execute zero-token hermetic kill-switch lab
+      - name: Build images & execute zero-token security-test with reproducible report
         run: |
           docker build --build-arg TARGETARCH=amd64 -t claude-us-gateway:local containers/gateway
           docker build --build-arg TARGETARCH=amd64 -t claude-us-tproxy:local containers/tproxy
           docker build -t claude-us-workspace:local containers/workspace
-          ./tests/hermetic_killswitch_audit.sh
+          make security-test

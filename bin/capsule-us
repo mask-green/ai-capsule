@@ -1059,12 +1059,22 @@ run_doctor() {
     doc_warn "Optional companion Chrome" "not installed (CLI sandbox works without it)" "Install Google Chrome if you need 1-click OAuth / web contour"
   fi
 
-  echo -e "\n${BOLD}[2/3] Sandbox Configuration, Identity & Airlock${NC}"
+  echo -e "\n${BOLD}[2/3] Sandbox Configuration, Identity & Airlock (Zero-Secret Output)${NC}"
+  mask_ip_preview() {
+    local raw_ip="${1:-}"
+    if [[ "$raw_ip" == "198.51.100.42" || "$raw_ip" == "203.0.113.10" ]]; then
+      printf '%s (RFC5737 example)' "$raw_ip"
+    elif [[ "$raw_ip" =~ ^([0-9]+)\.([0-9]+)\.[0-9]+\.[0-9]+$ ]]; then
+      printf '%s.%s.x.x (redacted)' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
+    else
+      printf '<configured>'
+    fi
+  }
   if [[ -f "${CAPSULE_DIR}/.env" ]]; then
     if [[ "$EXPECTED_IP" == "198.51.100.42" ]]; then
       doc_warn ".env configuration" "EXPECTED_IP is still set to RFC 5737 example (198.51.100.42)" "Set EXPECTED_IP in .env to your real upstream egress IPv4 before 'capsule-us up'"
     else
-      doc_ok ".env configuration" "EXPECTED_IP=${EXPECTED_IP} (${EXPECTED_COUNTRY})"
+      doc_ok ".env configuration" "EXPECTED_IP=$(mask_ip_preview "$EXPECTED_IP") (${EXPECTED_COUNTRY})"
     fi
   else
     doc_warn ".env configuration" "missing .env" "Run: make init"
@@ -1074,7 +1084,7 @@ run_doctor() {
     local mid_val
     mid_val="$(tr -d '[:space:]' < "${CAPSULE_DIR}/containers/workspace/machine-id")"
     if [[ "$mid_val" =~ ^[0-9a-f]{32}$ ]]; then
-      doc_ok "Hardware identity & salted hashes" "machine-id=${mid_val:0:6}..${mid_val:26:6}, marker-hashes.json present"
+      doc_ok "Hardware identity & salted hashes" "machine-id=<32-hex-ok>, marker-hashes.json present"
     else
       doc_fail "Hardware identity" "machine-id is malformed" "Run: python3 scripts/init_identity.py --force"
     fi
@@ -1086,7 +1096,22 @@ run_doctor() {
   [[ ! -f "$relay_cfg" && -f "${CAPSULE_DIR}/.relay-client.json" ]] && relay_cfg="${CAPSULE_DIR}/.relay-client.json"
   if [[ -f "$relay_cfg" ]]; then
     local proto_info
-    proto_info="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(f"protocol={d.get(\"protocol\",\"vless\")}, endpoint={d.get(\"address\")}:{d.get(\"port\")}")' "$relay_cfg" 2>/dev/null || echo "invalid_json")"
+    proto_info="$(python3 - "$relay_cfg" << 'PY_DOC_RLY' 2>/dev/null || echo "invalid_json"
+import json, re, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+proto = d.get("protocol", "vless")
+addr = str(d.get("address", ""))
+port = d.get("port", "?")
+if addr in ("198.51.100.42", "203.0.113.10"):
+    masked = f"{addr}(example)"
+elif re.match(r"^\d+\.\d+\.\d+\.\d+$", addr):
+    p = addr.split(".")
+    masked = f"{p[0]}.{p[1]}.x.x"
+else:
+    masked = "<invalid-non-ipv4>"
+print(f"protocol={proto}, endpoint={masked}:{port}")
+PY_DOC_RLY
+)"
     if [[ "$proto_info" == "invalid_json" ]]; then
       doc_fail "Upstream config (${relay_cfg##*/})" "invalid JSON" "Fix JSON syntax in ${relay_cfg}"
     else
