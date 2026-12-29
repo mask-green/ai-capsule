@@ -1,27 +1,69 @@
-# Security Policy & Operational Invariants
+# Security Policy, Threat Model & Explicit Non-Goals
 
-## Scope
+## 1. Threat Model & Scope Matrix
 
-**AI Capsule** is a local macOS container sandbox and workspace hygiene suite built to isolate AI CLI agents (`Claude Code`, etc.) and their companion browser session behind a deterministic, fail-closed network and filesystem boundary.
+**AI Capsule** (`v1.5.0`) is a fail-closed local container boundary, kernel network router, and workspace hygiene suite for running interactive AI CLI agents and a companion isolated browser on macOS.
 
-## Core Security Guarantees
+In accordance with defense-in-depth engineering practice, AI Capsule distinguishes strictly between **deterministic in-scope guarantees** (enforced by kernel netfilter rules, mount topology, and binary/hook guards) and **explicit non-goals / out-of-scope assumptions**.
 
-1. **Dual Independent `nftables` Kill Switches (`IPv4` + `IPv6` `policy drop`)**
-   - `capsule-tproxy` shares the `workspace` network namespace (`internal: true` bridge with zero host ports) and enforces kernel `TPROXY` (`:12345`) with `TCP MSS = 1360`, dropping all raw UDP/QUIC and IPv6 packets.
-   - `capsule-gateway` enforces a second `nftables` `output` `policy drop` chain permitting egress **exclusively** to the single configured relay `IPv4:port`. If the `xray` process terminates, zero packets can leave the container.
-2. **Zero `*_PROXY` Environment Leakage & Natural Telemetry Parity**
-   - `workspace` runs with zero `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY` environment variables and blocks 80+ hidden `OTEL_*`, `ANT_OTEL_*`, `CCR_*`, `DISABLE_TELEMETRY`, and `CLAUDE_CODE_*` environment overrides **by key existence** (`in process.env`).
-3. **Zero-Trust Airlock & Salted SHA-256 Content Guard**
-   - Both the pre-launch scanner (`capsule-us check` `#11`) and the in-session hook (`content-guard.py` on `UserPromptSubmit` + `PreToolUse`) block non-policy scripts, strip `PNG`/`JPEG`/`WebP` EXIF/XMP chunks, audit `git` history/remotes (`wcRemoteHashByRoot`), and verify prompts against one-way salted SHA-256 token hashes so zero sensitive infrastructure strings reside inside `/home/dev`.
-4. **Encrypted Offline Identity Backups (`age` + macOS Keychain)**
-   - `capsule-us backup` streams `/home/dev` and `browser-profile` directly through `age` using a public recipient key on disk while keeping the private identity strictly inside macOS Keychain (`capsule-backup-age`). Plaintext identity archives are refused (`fail-closed`).
+### In-Scope Deterministic Guarantees
 
-## Reporting a Vulnerability
+| Threat Vector | Enforcement Mechanism | Verification |
+| :--- | :--- | :--- |
+| **Tunnel Crash or Proxy Fallback Leak** | Dual independent `nftables` IPv4 + IPv6 `output` `policy drop` chains in `tproxy` and `gateway`; `claude_us_internal` bridge has `internal: true` (zero Docker NAT). Outbound packets from `gateway` are permitted to **one literal IPv4:port**. | `capsule-us check` (`#01`, `#02`) + live `pkill -x xray` test (`tests/e2e_and_killswitch.sh`) |
+| **`*_PROXY` Env & Subprocess Bypass** | Shared network namespace (`network_mode: "service:workspace"`) with kernel `TPROXY` (`:12345`) and `CAP_NET_ADMIN` isolated in the `tproxy` sidecar; `workspace` drops all capabilities (`cap_drop: ALL`, `UID 501`) and runs with zero `*_PROXY` variables. | `capsule-us check` (`#03`, `#10`) |
+| **DNS / Anycast EDNS Continent Split & IPv6/QUIC Leaks** | `disable_ipv6=1` sysctls, raw UDP/QUIC dropped in `nftables`, restricted TLDs sinkholed locally to `127.0.0.1`, and legitimate DNS routed over TCP (`tcp://1.1.1.1:53`) through the pinned egress IP itself. | `capsule-us check` (`#05`–`#09`, `#15`) |
+| **CLI Telemetry Mutation & Undocumented Flag Drift** | `claude-cli-guard` blocks 80+ telemetry/gateway/runner/cowork variables **by key existence** (`${!var+x}` for `in process.env` gates); `scripts/diff_cli_flags.py` diffs Bun symbol tables offline (`--network none`) before upgrades. | `capsule-us stage-next` (`26/26` assertions) + `#12`, `#23`, `#26` |
+| **Host Path, `.git` Remote (`remoteHash`), EXIF & Symlink Exfiltration** | Pre-launch Airlock (`#11`) strips `PNG`/`JPEG`/`WebP` metadata chunks, blocks `.git/config` RCE directives (`fsmonitor`, `sshCommand`, `hooksPath`, `credential.helper=!`) and unapproved remotes. Runtime `content-guard.py` (`#28`) resolves `os.path.realpath()` against symlink aliasing, caps `zTXt` decompression (`1 MiB` bomb guard), and hashes sensitive markers with salted SHA-256 (`0` plaintext markers in `/home/dev`). | `tests/test_redteam_adversarial.py` + `capsule-us check` (`#11`, `#28`) |
+| **Companion Browser WebRTC, DoH, Extension & Locale Drift** | `capsule-us-browser` pre-verifies SOCKS5 egress before opening a window, launches with clean `env -i`, `MAP * ~NOTFOUND`, `DoH=off`, `disable_non_proxied_udp`, `geolocation=2`, zero third-party extensions, and zero CDP automation flags in GUI mode. | `capsule-us check` (`#04`, `#06`, `#21`) + `capsule-us-browser --self-test` |
+| **Plaintext Credential Backup Exposure** | `capsule-us backup` streams `/home/dev` and `browser-profile` through `age` while keeping the private identity strictly inside macOS Keychain (`capsule-backup-age`). Missing `age` or recipient key aborts fail-closed. | `capsule-us backup` & `capsule-us-daily-audit` |
+
+### Explicit Non-Goals (Out of Scope)
+
+AI Capsule is **not** a substitute for hardware virtualization against untrusted kernel-exploit payloads. The following threats are outside its boundary:
+
+1. **Linux Kernel / Docker Desktop VM Hypervisor 0-Days:** `workspace` drops all Linux capabilities (`cap_drop: ALL`, `no-new-privileges:true`, non-root `UID 501`), but shares the Docker Desktop Linux VM kernel. Workloads executing actively hostile untrusted binaries should run inside dedicated microVMs (e.g., Firecracker / Apple Virtualization.framework).
+2. **Compromised macOS Host Root / Unlocked Keychain Malware:** Malware already running as the host macOS user can access `PROJECTS_DIR` or invoke Keychain prompts. AI Capsule protects the *containerized agent and remote endpoints* from accidental host leakage, not the macOS host from pre-existing host rootkits.
+3. **Browser Renderer 0-Days & Manual User Paste:** `capsule-us-browser` locks network, WebRTC, DNS, DoH, geolocation, and extension surfaces of Google Chrome, but cannot prevent a user from manually typing sensitive host information into a web form or mitigate an unpatched Chromium V8 0-day.
+4. **Authorized Project Write Scope (`/workspace/projects`):** Files explicitly placed inside `PROJECTS_DIR` are mounted `:rw` into `/workspace/projects` so the coding agent can edit them. Never mount `$HOME`, `~/.ssh`, or unrelated repositories into `PROJECTS_DIR`.
+
+---
+
+## 2. Continuous Drift Management
+
+### AI CLI Binary Drift (`stage-next` -> `diff_cli_flags.py` -> `swap-next`)
+AI CLI agents ship frequent releases with new internal environment variables. Never upgrade `claude-code` blindly in place:
+1. `capsule-us-daily-audit` checks npm `dist-tags` from the host (`0` capsule traffic) and detects when `stable` advances.
+2. `./bin/capsule-us stage-next` builds `claude-us-workspace:next`, runs `26/26` `--network none` negative wrapper tests (`rc=2`), and executes `scripts/diff_cli_flags.py` offline against both binaries, writing newly added environment identifiers to `logs/stage-next-diff-<ver>.txt`.
+3. `./bin/capsule-us swap-next` promotes the staged image only when no interactive session is active and automatically rolls back to `prev-<timestamp>` if `./bin/capsule-us check` (`28/28`) fails.
+
+### Browser Surface Verification (`--self-test`)
+After macOS or Google Chrome updates, run:
+```bash
+./bin/capsule-us-browser --self-test
+```
+This launches a disposable headless profile over `127.0.0.1:18085` to assert `navigator.webdriver === false` (in non-CDP mode), live egress IP match, `Accept-Language: en-US`, `Intl` timezone `America/New_York`, and zero private/non-pinned IP candidates in live `RTCPeerConnection` STUN ICE gathering.
+
+---
+
+## 3. Running the Verification & Adversarial Test Suites
+
+```bash
+# Offline syntax, pure-English policy, unit tests & 8 adversarial Red-Team bypass tests (25/25, 0 network calls)
+make test
+
+# Live 3-container E2E + active `pkill -x xray` packet-drop & recovery verification
+make e2e
+```
+
+---
+
+## 4. Reporting a Vulnerability
 
 If you discover a bypass in:
 - `nftables` kill-switch isolation (`gateway` or `tproxy`),
 - `claude-cli-guard` argument or environment existence checks,
-- `content-guard.py` prompt/attachment/tool hooks or self-tamper protection,
+- `content-guard.py` symlink/realpath checks, `zTXt`/EXIF parsers, prompt/tool hooks, or self-tamper protection,
 - `capsule-us-browser` WebRTC / DNS / DoH isolation,
 
-please report it privately via **maskgrllc@gmail.com** (or open a GitHub Security Advisory on `mask-green/ai-capsule`) before public disclosure. Include minimal reproduction steps and the output of `capsule-us check`.
+please report it privately via **maskgrllc@gmail.com** (or open a GitHub Security Advisory on `mask-green/ai-capsule`) before public disclosure. Include minimal reproduction steps and the output of `make test` and `capsule-us check`.

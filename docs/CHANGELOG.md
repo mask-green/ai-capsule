@@ -2,6 +2,13 @@
 
 All notable architectural and hardening milestones of **AI Capsule** are documented in this file.
 
+## [v1.5.0] — 2026-12-29
+### Added
+- **Dual-Mode Upstream Renderer (`SOCKS5` Quickstart + `VLESS + REALITY`):** `scripts/generate_gateway_config.py` and `config/relay-socks5.example.json` now support direct `SOCKS5` upstreams (including local `ssh -D` tunnels and residential SOCKS5 endpoints) alongside `VLESS + REALITY`, preserving the exact single-`IPv4:port` `nftables` `policy drop` kill switch and `tcp://1.1.1.1:53` tunnel DNS.
+- **Adversarial Red-Team Test Suite (`tests/test_redteam_adversarial.py`):** Added 8 active bypass tests (`25/25` offline suite total) covering symlink aliasing to `.credentials.json`/`.mcp.json`/`settings.local.json`, shell wildcard globs (`~/.claude/.cred*`), `/etc/devbox` reads, compressed PNG `zTXt` smuggling & `4 MiB` `zTXt` decompression-bomb resistance, JPEG `APP1` vs. entropy-pixel UTF-8 isolation, `.git/config` RCE directives (`fsmonitor`, `sshCommand`, `credential.helper=!`), and `CLAUDE_CODE_ARGS_FROM_ENV` injection.
+- **Symlink `realpath` & `zTXt` Bomb Hardening (`content-guard.py`):** Enforced `os.path.realpath()` across all protected state/settings/MCP file checks, blocked `/etc/devbox` and `~/.config/anthropic` access, and bounded PNG `zTXt` zlib decompression to `1 MiB` (failing closed on oversized metadata chunks).
+- **Formal Threat Model & Stock macOS Compatibility (`SECURITY.md`):** Documented explicit In-Scope Guarantees vs. Out-of-Scope Non-Goals, agent-agnostic sandbox usage (`Claude Code`, `Codex CLI`, `Gemini CLI`, `Aider`, `OpenCode`), boundary-filtered Bun symbol unpacking (`scripts/diff_cli_flags.py`), and out-of-the-box support for stock macOS Xcode Python `3.9+` and Bash `3.2+`.
+
 ## [v1.4.8] — 2026-12-28
 ### Added
 - **Host Native Desktop Guard (`#13`):** Pre-flight and audit detection for native macOS `Claude.app` (`com.anthropic.claudefordesktop` / Umber Finch device-check module) across `/Applications`, `~/Applications`, `Library`, and running processes.

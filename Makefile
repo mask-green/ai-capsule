@@ -30,7 +30,7 @@ lint: ## Validate Bash/POSIX shell syntax and compile Python modules
 	sh -n containers/gateway/entrypoint.sh containers/tproxy/entrypoint.sh
 	python3 -m py_compile containers/workspace/content-guard.py \
 		scripts/generate_gateway_config.py scripts/init_identity.py \
-		scripts/diff_cli_flags.py tests/test_guards.py
+		scripts/diff_cli_flags.py tests/test_guards.py tests/test_redteam_adversarial.py
 
 test: lint ## Run offline unit tests for content-guard, CLI wrapper, and config renderer
 	python3 -m unittest discover -s tests -v

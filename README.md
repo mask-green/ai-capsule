@@ -3,8 +3,9 @@
 </p>
 
 <p align="center">
-  <a href="tests/test_guards.py"><img src="https://img.shields.io/badge/unit%20tests-17%2F17%20passing-10b981" alt="Unit Tests 17/17 Passing"/></a>
+  <a href="tests/test_redteam_adversarial.py"><img src="https://img.shields.io/badge/unit%20%26%20red--team%20tests-25%2F25%20passing-10b981" alt="Unit and Red-Team Tests 25/25 Passing"/></a>
   <a href="docs/AUDIT_28_CHECKS.md"><img src="https://img.shields.io/badge/security%20audit-28%2F28%20invariants-10b981" alt="28/28 Invariants"/></a>
+  <a href="SECURITY.md"><img src="https://img.shields.io/badge/threat%20model-documented-6366f1" alt="Threat Model Documented"/></a>
   <a href="docs/RESEARCH_FINDINGS.md"><img src="https://img.shields.io/badge/research-5%20field%20discoveries-f59e0b" alt="5 Field Discoveries"/></a>
   <a href="#quickstart"><img src="https://img.shields.io/badge/platform-macOS%20(arm64%20%2F%20x86__64)-0f172a" alt="macOS"/></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-3b82f6.svg" alt="MIT License"/></a>
@@ -59,7 +60,7 @@ Full write-up: **[`docs/RESEARCH_FINDINGS.md`](docs/RESEARCH_FINDINGS.md)**
 
 ## How AI Capsule Compares
 
-| Capability | Shell `HTTP_PROXY` | Generic Docker Devbox | Antidetect Browsers | Cloud Remote Desktop | **AI Capsule (`v1.4.8`)** |
+| Capability | Shell `HTTP_PROXY` | Generic Docker Devbox | Antidetect Browsers | Cloud Remote Desktop | **AI Capsule (`v1.5.0`)** |
 | :--- | :---: | :---: | :---: | :---: | :---: |
 | **Zero `*_PROXY` Env Leakage (Kernel `TPROXY`)** | No | No | N/A | Yes | **Yes** |
 | **Dual Independent `nftables` Kill Switches (v4+v6)** | No | No | No | No | **Yes (`tproxy` + `gateway`)** |
@@ -120,6 +121,16 @@ flowchart LR
 
 ---
 
+## Agent-Agnostic Core + Pluggable `Claude Code` Profile
+
+AI Capsule separates universal kernel/filesystem isolation from agent-specific runtime instrumentation:
+
+- **Universal Agent Sandbox (Layers L1–L3 & L6–L7):** Kernel `TPROXY` (`zero *_PROXY`), dual `nftables` IPv4/IPv6 `policy drop` kill switches, tunnel-routed TCP DNS (`tcp://1.1.1.1:53`), pre-launch `.git` / EXIF Airlock (`#11`), sterile companion Chrome (`:18085`), and `age` + macOS Keychain backups work identically for **any** CLI agent installed inside `/workspace` (`Claude Code`, `Codex CLI`, `Gemini CLI`, `Aider`, `OpenCode`, or custom Python/Node/Rust agents).
+- **Deep `Claude Code` Profile (Layers L4–L5):** `claude-cli-guard`, `content-guard.py`, and `scripts/diff_cli_flags.py` add binary-level existence checks across 80+ hidden `in process.env` gates, offline Bun symbol-table diffing (`stage-next`), and `UserPromptSubmit` / `PreToolUse` hooks.
+- **Explicit Threat Model & Non-Goals:** See [**`SECURITY.md`**](SECURITY.md) for the formal boundary matrix (including what AI Capsule guarantees deterministically vs. out-of-scope Linux VM hypervisor / browser renderer 0-days) and [**`tests/test_redteam_adversarial.py`**](tests/test_redteam_adversarial.py) for the active bypass test suite.
+
+---
+
 ## Repository Structure
 
 ```text
@@ -133,7 +144,8 @@ ai-capsule/
 │   ├── capsule-us-browser               # Isolated Chrome launcher with WebRTC/DNS/DoH/Geo locks
 │   └── capsule-us-daily-audit           # Zero-token scheduled LaunchAgent auditor & backup runner
 ├── config/
-│   ├── relay-client.example.json        # Client VLESS+REALITY upstream template
+│   ├── relay-client.example.json        # Production VLESS+REALITY upstream template
+│   ├── relay-socks5.example.json        # 60-second direct SOCKS5 / ssh -D upstream template
 │   └── launchd/
 │       └── local.capsule.daily-audit.plist.example
 ├── containers/
@@ -152,7 +164,8 @@ ai-capsule/
 │   ├── IOS_COMPANION_SETUP.md           # Pairing iOS/iPadOS to the identical VLESS+REALITY egress
 │   └── CHANGELOG.md                     # Engineering release history
 └── tests/
-    ├── test_guards.py                   # Offline pure-ASCII unit test suite
+    ├── test_guards.py                   # Offline unit & fresh-clone test suite
+    ├── test_redteam_adversarial.py      # Adversarial Red-Team symlink/zTXt-bomb/git-RCE bypass suite
     └── e2e_and_killswitch.sh            # Live container E2E & active `pkill xray` kill-switch test
 ```
 
@@ -165,9 +178,11 @@ ai-capsule/
 - **Docker Desktop** (or compatible Linux VM runtime with `nftables` & `TPROXY` kernel support)
 - **Python 3.9+** (works out of the box with stock macOS Xcode `/usr/bin/python3` and `/bin/bash` 3.2), `jq`, `curl`, and [`age`](https://github.com/FiloSottile/age) (`brew install jq age`)
 - **Google Chrome** installed at `/Applications/Google Chrome.app` (for the companion browser contour)
-- A dedicated upstream `VLESS + REALITY` relay bound 1:1 to a clean residential ISP IPv4 address (see [`relay/`](relay/))
+- **Upstream Egress (choose either mode):**
+  - **60-Second Direct `SOCKS5` Mode:** Any dedicated `SOCKS5` proxy IPv4:port or host `ssh -D` tunnel ([`config/relay-socks5.example.json`](config/relay-socks5.example.json)) — zero relay server setup required.
+  - **Production `VLESS + REALITY` Mode:** Dedicated upstream relay bound 1:1 to a clean residential ISP IPv4 address ([`config/relay-client.example.json`](config/relay-client.example.json) & [`relay/`](relay/)).
 
-### 1. Initialize Hardware Identity & Environment
+### 1. Initialize Hardware Identity & Upstream Mode
 ```bash
 git clone https://github.com/mask-green/ai-capsule.git
 cd ai-capsule
@@ -175,15 +190,19 @@ cd ai-capsule
 # Generate persistent machine-id, unique locally-administered MAC, and .env (chmod 0600)
 make init
 
-# Optional: compile sensitive host/domain tokens into one-way salted SHA-256 hashes
-python3 scripts/init_identity.py --markers my-corp-domain internal-bastion 203.0.113.10
+# Option A (60-second setup): use any existing SOCKS5 proxy IPv4:port
+cp config/relay-socks5.example.json config/.relay-client.json
+
+# Option B (production): use a dedicated VLESS + REALITY relay
+# cp config/relay-client.example.json config/.relay-client.json
+
+chmod 600 config/.relay-client.json
 ```
 
-Edit `.env` (`EXPECTED_IP`, `RELAY_ENTRY_IP`, `PROJECTS_DIR`, `DEVBOX_GIT_NAME`, `DEVBOX_GIT_EMAIL`) and create `config/.relay-client.json` from `config/relay-client.example.json`:
+Edit `.env` (`EXPECTED_IP`, `RELAY_ENTRY_IP`, `DEVBOX_GIT_NAME`, `DEVBOX_GIT_EMAIL`) and `config/.relay-client.json`. Optionally compile sensitive host/domain tokens into one-way salted SHA-256 hashes:
 
 ```bash
-cp config/relay-client.example.json config/.relay-client.json
-chmod 600 config/.relay-client.json
+python3 scripts/init_identity.py --markers my-corp-domain internal-bastion 203.0.113.10
 ```
 
 ### 2. Vet Candidate Egress IP Across 4 Independent Databases
@@ -247,8 +266,8 @@ age-keygen 2>/dev/null | awk '
 - [**5 Field Discoveries (`docs/RESEARCH_FINDINGS.md`)**](docs/RESEARCH_FINDINGS.md) — Empirical findings from auditing compiled Bun CLI agents and multi-hop residential tunnels.
 - [**28/28 Audit Reference (`docs/AUDIT_28_CHECKS.md`)**](docs/AUDIT_28_CHECKS.md) — Complete specification and troubleshooting guide for every audit invariant.
 - [**iOS / iPadOS Companion Guide (`docs/IOS_COMPANION_SETUP.md`)**](docs/IOS_COMPANION_SETUP.md) — Pairing a mobile App Store contour (`Global` packet tunnel, Private Relay & CoreLocation locks, Keychain persistence).
-- [**Changelog (`docs/CHANGELOG.md`)**](docs/CHANGELOG.md) — Hardening milestones from `v1.0.0` through `v1.4.8`.
-- [**Security Policy (`SECURITY.md`)**](SECURITY.md) — Threat model and vulnerability disclosure guidelines.
+- [**Changelog (`docs/CHANGELOG.md`)**](docs/CHANGELOG.md) — Hardening milestones from `v1.0.0` through `v1.5.0`.
+- [**Security Policy & Threat Model (`SECURITY.md`)**](SECURITY.md) — Formal In-Scope Guarantees vs. Explicit Out-of-Scope Non-Goals and vulnerability disclosure.
 
 ---
 

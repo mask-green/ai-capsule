@@ -1,6 +1,6 @@
 # AI Capsule Architecture Whitepaper
 
-This document details the internal mechanics behind **AI Capsule** (`v1.4.8`) and explains why each boundary is implemented at the kernel, binary, or hook layer rather than through conventional user-space settings.
+This document details the internal mechanics behind **AI Capsule** (`v1.5.0`) and explains why each boundary is implemented at the kernel, binary, or hook layer rather than through conventional user-space settings.
 
 ---
 

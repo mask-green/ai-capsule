@@ -42,7 +42,8 @@ jobs:
             scripts/generate_gateway_config.py \
             scripts/init_identity.py \
             scripts/diff_cli_flags.py \
-            tests/test_guards.py
+            tests/test_guards.py \
+            tests/test_redteam_adversarial.py
 
       - name: Verify pure-ASCII / English-only repository policy
         run: |

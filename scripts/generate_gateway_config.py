@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
 """Render containers/gateway/xray.json (0600) and nftables.conf (0644) from config/.relay-client.json.
 
+Supports two upstream protocols with identical kernel nftables single-IP:port fail-closed isolation:
+- "vless" (default): VLESS + XTLS-Vision + REALITY upstream (production anti-DPI relay mode).
+- "socks" / "socks5": Direct SOCKS5 upstream (60-second quickstart with any SOCKS5 proxy or host `ssh -D` tunnel).
+
 Enforces:
 - Strict IPv4 literal validation for the nftables hardware kill switch (single allowed IP:port).
 - Local DNS sinkhole (127.0.0.1) + outbound blackhole for restricted TLDs and external IP-leak probes.
-- Tunnel-only TCP DNS (tcp://1.1.1.1:53) over VLESS+REALITY with TCP keepalive (30s/15s) and MSS=1360.
+- Tunnel-only TCP DNS (tcp://1.1.1.1:53) with TCP keepalive (30s/15s) and MSS=1360.
 """
 from __future__ import annotations
 
@@ -71,13 +75,84 @@ def validate_vless_reality_peer(label: str, peer: dict) -> None:
         raise ValueError(f"{label} shortId must be even-length hex (0-16 hex chars, got {sid!r})")
 
 
+def build_upstream_outbound(label: str, tag: str, peer: dict, *, dialer_proxy: str | None = None) -> tuple[dict, str, int]:
+    proto = str(peer.get("protocol", "vless") or "vless").strip().lower()
+    peer_ip, peer_port = require_ipv4_and_port(label, peer["address"], peer["port"])
+    sockopt: dict = {
+        "mark": 255,
+        "domainStrategy": "UseIPv4",
+        "tcpKeepAliveIdle": 30,
+        "tcpKeepAliveInterval": 15,
+        **({"dialerProxy": dialer_proxy} if dialer_proxy else {}),
+    }
+
+    if proto in ("socks", "socks5"):
+        server_entry: dict = {"address": peer_ip, "port": peer_port}
+        user = str(peer.get("user", "") or "").strip()
+        pw = str(peer.get("pass", "") or "")
+        if user or pw:
+            if not user or not pw:
+                raise ValueError(f"{label} SOCKS5 auth requires both 'user' and 'pass' when either is set")
+            server_entry["users"] = [{"user": user, "pass": pw}]
+        return (
+            {
+                "tag": tag,
+                "protocol": "socks",
+                "settings": {"servers": [server_entry]},
+                "streamSettings": {"network": "raw", "sockopt": sockopt},
+            },
+            peer_ip,
+            peer_port,
+        )
+
+    if proto != "vless":
+        raise ValueError(f"{label} protocol must be 'vless' or 'socks' (got {proto!r})")
+
+    validate_vless_reality_peer(label, peer)
+    net = peer.get("network", "raw")
+    stream: dict = {
+        "network": net,
+        "security": "reality",
+        "realitySettings": {
+            "fingerprint": peer.get("fingerprint", "firefox"),
+            "serverName": peer["serverName"],
+            "publicKey": peer["publicKey"],
+            "shortId": peer["shortId"],
+            "spiderX": peer.get("spiderX", "/"),
+        },
+        "sockopt": sockopt,
+    }
+    if net == "grpc":
+        stream["grpcSettings"] = {
+            "serviceName": peer.get("serviceName", "grpc"),
+            "multiMode": peer.get("mode", "gun") == "multi",
+        }
+    user_obj: dict = {"id": peer["uuid"], "encryption": "none"}
+    if net == "raw" and tag != "transit-hop":
+        user_obj["flow"] = peer.get("flow", "xtls-rprx-vision")
+    return (
+        {
+            "tag": tag,
+            "protocol": "vless",
+            "settings": {"vnext": [{"address": peer_ip, "port": peer_port, "users": [user_obj]}]},
+            "streamSettings": stream,
+        },
+        peer_ip,
+        peer_port,
+    )
+
+
 def build_configs(cp: dict, transit: dict | None = None) -> tuple[dict, str]:
-    validate_vless_reality_peer("relay", cp)
-    relay_ip, relay_port = require_ipv4_and_port("relay", cp["address"], cp["port"])
+    primary_outbound, relay_ip, relay_port = build_upstream_outbound(
+        "relay",
+        "us-vless-reality",
+        cp,
+        dialer_proxy="transit-hop" if transit else None,
+    )
     egress_ip, egress_port = relay_ip, relay_port
+    transit_outbound = None
     if transit:
-        validate_vless_reality_peer("transit", transit)
-        egress_ip, egress_port = require_ipv4_and_port("transit", transit["address"], transit["port"])
+        transit_outbound, egress_ip, egress_port = build_upstream_outbound("transit", "transit-hop", transit)
 
     config = {
         "log": {"loglevel": "warning"},
@@ -128,43 +203,7 @@ def build_configs(cp: dict, transit: dict | None = None) -> tuple[dict, str]:
         "outbounds": [
             {"tag": "deny", "protocol": "blackhole", "settings": {}},
             {"tag": "dns-out", "protocol": "dns", "settings": {}},
-            {
-                "tag": "us-vless-reality",
-                "protocol": "vless",
-                "settings": {
-                    "vnext": [
-                        {
-                            "address": relay_ip,
-                            "port": relay_port,
-                            "users": [
-                                {
-                                    "id": cp["uuid"],
-                                    "encryption": "none",
-                                    "flow": cp.get("flow", "xtls-rprx-vision"),
-                                }
-                            ],
-                        }
-                    ]
-                },
-                "streamSettings": {
-                    "network": cp.get("network", "raw"),
-                    "security": "reality",
-                    "realitySettings": {
-                        "fingerprint": cp.get("fingerprint", "firefox"),
-                        "serverName": cp["serverName"],
-                        "publicKey": cp["publicKey"],
-                        "shortId": cp["shortId"],
-                        "spiderX": cp.get("spiderX", "/en-us/"),
-                    },
-                    "sockopt": {
-                        "mark": 255,
-                        "domainStrategy": "UseIPv4",
-                        "tcpKeepAliveIdle": 30,
-                        "tcpKeepAliveInterval": 15,
-                        **({"dialerProxy": "transit-hop"} if transit else {}),
-                    },
-                },
-            },
+            primary_outbound,
         ],
         "routing": {
             "domainStrategy": "AsIs",
@@ -212,45 +251,8 @@ def build_configs(cp: dict, transit: dict | None = None) -> tuple[dict, str]:
         },
     }
 
-    if transit:
-        t_stream = {
-            "network": transit.get("network", "grpc"),
-            "security": "reality",
-            "realitySettings": {
-                "fingerprint": transit.get("fingerprint", "firefox"),
-                "serverName": transit["serverName"],
-                "publicKey": transit["publicKey"],
-                "shortId": transit["shortId"],
-                "spiderX": transit.get("spiderX", "/"),
-            },
-            "sockopt": {
-                "mark": 255,
-                "domainStrategy": "UseIPv4",
-                "tcpKeepAliveIdle": 30,
-                "tcpKeepAliveInterval": 15,
-            },
-        }
-        if t_stream["network"] == "grpc":
-            t_stream["grpcSettings"] = {
-                "serviceName": transit.get("serviceName", "grpc"),
-                "multiMode": transit.get("mode", "gun") == "multi",
-            }
-        config["outbounds"].append(
-            {
-                "tag": "transit-hop",
-                "protocol": "vless",
-                "settings": {
-                    "vnext": [
-                        {
-                            "address": egress_ip,
-                            "port": egress_port,
-                            "users": [{"id": transit["uuid"], "encryption": "none"}],
-                        }
-                    ]
-                },
-                "streamSettings": t_stream,
-            }
-        )
+    if transit_outbound:
+        config["outbounds"].append(transit_outbound)
 
     nft_tpl = NFT_TEMPLATE.read_text(encoding="utf-8")
     nft_rendered = nft_tpl.replace("__RELAY_EGRESS_IP__", egress_ip).replace("__RELAY_EGRESS_PORT__", str(egress_port))

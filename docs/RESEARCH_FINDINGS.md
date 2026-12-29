@@ -1,6 +1,6 @@
 # 5 Field Discoveries From Hardening Containerized AI CLIs
 
-During 14 iterative red-team cycles (`v1.0.0` → `v1.4.8`) auditing modern compiled AI CLI agents (`Claude Code` `v2.1.323` through `v2.1.358`) inside containerized macOS workflows, five non-obvious failure modes surfaced that conventional `HTTP_PROXY` setups and Docker sandboxes miss.
+During 15 iterative red-team cycles (`v1.0.0` → `v1.5.0`) auditing modern compiled AI CLI agents (`Claude Code` `v2.1.323` through `v2.1.358`) inside containerized macOS workflows, five non-obvious failure modes surfaced that conventional `HTTP_PROXY` setups and Docker sandboxes miss.
 
 ---
 

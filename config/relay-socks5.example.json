@@ -1,0 +1,7 @@
+{
+  "protocol": "socks",
+  "address": "198.51.100.42",
+  "port": 1080,
+  "user": "",
+  "pass": ""
+}

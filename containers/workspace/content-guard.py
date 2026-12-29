@@ -60,7 +60,11 @@ AUTH_CLI_CMD = re.compile(
     re.IGNORECASE,
 )
 PROTECTED_STATE_FILES = {".credentials.json", ".content-policy", "marker-hashes.json"}
-PROTECTED_BASH_RE = re.compile(r"(?:\.credentials\.json|\.content-policy|marker-hashes\.json)\b", re.IGNORECASE)
+PROTECTED_BASH_RE = re.compile(
+    r"(?:\.credentials\.json|\.content-policy|marker-hashes\.json|"
+    r"(?:/home/dev|~|\$HOME|\$\{HOME\})/\.claude/\.(?:cred|content-pol)[A-Za-z0-9_*?.-]*)",
+    re.IGNORECASE,
+)
 REMOTE_OR_BG_PROMPT = re.compile(
     r"^\s*/(?:remote-control|rc|background|loop|desktop|eval-builder)(?:\s|$)",
     re.IGNORECASE,
@@ -88,12 +92,16 @@ HEADLESS_CLI_CMD = re.compile(
     r"(?:-p\b|-[A-Za-z]*p[A-Za-z]*\b|--print\b|--output-format\b|--input-format\b|--sdk-url\b)"
 )
 USER_CLAUDE_DIR = "/home/dev/.claude"
+USER_ANTHROPIC_CFG_DIR = "/home/dev/.config/anthropic"
+DEVBOX_ETC_DIR = "/etc/devbox"
 TAMPER_BASH_RE = re.compile(
-    r"(?:/home/dev|~|\$HOME|\$\{HOME\})/\.claude/(?:hooks\b|settings(?:\.local)?\.json)"
+    r"(?:(?:/home/dev|~|\$HOME|\$\{HOME\})/(?:\.claude/(?:hooks\b|settings[^\s;|&'\"]*)|\.config/anthropic\b)|/etc/devbox\b)"
 )
 NIGHT_OVERRIDE = "#night-ok"
 NIGHT_LOCAL_SLASH_RE = re.compile(r"^\s*/(?:exit|quit|status|cost|usage|help|doctor|config|model)\b", re.IGNORECASE)
 MAX_READ = 20 * 1024 * 1024
+MAX_ZTXT_DECOMPRESS = 1024 * 1024
+OVERSIZED_ZTXT_SENTINEL = b"__CAPSULE_OVERSIZED_ZTXT_BOMB__"
 VALID_POLICIES = {"en_strict", "ru_dialog_en_code"}
 
 
@@ -111,20 +119,45 @@ def load_marker_hashes() -> tuple[str, frozenset[str]]:
     return DEFAULT_MARKER_SALT, DEFAULT_FORBIDDEN_HASHES
 
 
-def is_protected_user_config(fpath: str) -> bool:
+def resolved_fpaths(fpath: str) -> list[str]:
     if not fpath:
-        return False
-    candidates = [os.path.normpath(os.path.expanduser(fpath))]
+        return []
+    exp = os.path.expanduser(fpath)
+    out = [exp, os.path.normpath(exp)]
     try:
-        candidates.append(os.path.realpath(os.path.expanduser(fpath)))
+        out.append(os.path.realpath(exp))
     except Exception:
         pass
-    for p in candidates:
+    dedup: list[str] = []
+    for item in out:
+        if item and item not in dedup:
+            dedup.append(item)
+    return dedup
+
+
+def is_protected_user_config(fpath: str) -> bool:
+    for p in resolved_fpaths(fpath):
         if p.startswith(USER_CLAUDE_DIR + "/hooks/") or p == USER_CLAUDE_DIR + "/hooks":
             return True
         if p in (USER_CLAUDE_DIR + "/settings.json", USER_CLAUDE_DIR + "/settings.local.json"):
             return True
+        if p.startswith(USER_ANTHROPIC_CFG_DIR + "/") or p == USER_ANTHROPIC_CFG_DIR:
+            return True
+        if p.startswith(DEVBOX_ETC_DIR + "/") or p == DEVBOX_ETC_DIR:
+            return True
     return False
+
+
+def matched_protected_state_file(fpath: str) -> str:
+    for p in resolved_fpaths(fpath):
+        nm = Path(p).name.lower()
+        if nm in PROTECTED_STATE_FILES:
+            return nm
+    return ""
+
+
+def is_mcp_json_path(fpath: str) -> bool:
+    return any(Path(p).name.lower() == ".mcp.json" for p in resolved_fpaths(fpath))
 
 
 def headless_or_bypass(cmd: str) -> str:
@@ -192,10 +225,11 @@ def flagged(text: str, *, allow_cyrillic: bool = False) -> str:
 
 
 def is_claude_settings_path(fpath: str) -> bool:
-    if not fpath:
-        return False
-    p = Path(fpath)
-    return p.parent.name == ".claude" and p.name.lower().startswith("settings") and p.name.lower().endswith(".json")
+    for cand in resolved_fpaths(fpath):
+        p = Path(cand)
+        if p.parent.name == ".claude" and p.name.lower().startswith("settings") and p.name.lower().endswith(".json"):
+            return True
+    return False
 
 
 def extract_image_metadata_blobs(raw: bytes) -> list[bytes]:
@@ -218,7 +252,11 @@ def extract_image_metadata_blobs(raw: bytes) -> list[bytes]:
                 blobs.append(chunk[:idx])
                 if idx + 2 <= len(chunk) and chunk[idx + 1] == 0:
                     try:
-                        blobs.append(zlib.decompress(chunk[idx + 2 :]))
+                        decomp = zlib.decompressobj()
+                        out_z = decomp.decompress(chunk[idx + 2 :], MAX_ZTXT_DECOMPRESS)
+                        blobs.append(out_z)
+                        if decomp.unconsumed_tail:
+                            blobs.append(OVERSIZED_ZTXT_SENTINEL)
                     except Exception:
                         pass
             pos = data_end + 4
@@ -269,6 +307,8 @@ def file_flag(path: str, *, inspect_image_meta: bool = False) -> str:
         if b"\x00" in raw[:8192]:
             if inspect_image_meta:
                 for blob in extract_image_metadata_blobs(raw):
+                    if blob == OVERSIZED_ZTXT_SENTINEL:
+                        return "oversized compressed PNG zTXt metadata chunk (>1 MiB decompression bomb guard)"
                     why = flagged(blob.decode("utf-8", errors="ignore"), allow_cyrillic=False)
                     if why:
                         return f"image metadata with {why}"
@@ -291,9 +331,9 @@ def check_prompt_attachments(attachments) -> str:
                 if isinstance(v, str) and v:
                     candidates.append(v)
         for ap in candidates:
-            fname = Path(ap).name.lower()
-            if fname in PROTECTED_STATE_FILES:
-                return f"protected workspace state file ({fname})"
+            prot = matched_protected_state_file(ap)
+            if prot or is_protected_user_config(ap):
+                return f"protected workspace state/config file ({prot or Path(ap).name})"
             why_path = flagged(ap, allow_cyrillic=False)
             if why_path:
                 return f"attachment path/name containing {why_path}"
@@ -389,15 +429,15 @@ def main() -> int:
     tool = data.get("tool_name", "")
     ti = data.get("tool_input", {}) or {}
     fpath = str(ti.get("file_path", "") or ti.get("notebook_path", ""))
-    fname = Path(fpath).name.lower() if fpath else ""
+    prot_state = matched_protected_state_file(fpath)
     why = ""
     if tool == "SendFeedback":
         why = "drafting or submitting feedback reports (SendFeedback is disabled here)"
-    elif tool in ("Write", "Edit", "MultiEdit", "NotebookEdit") and is_protected_user_config(fpath):
-        why = "modifying the workspace guard hooks or user-level Claude settings"
-    elif fname in PROTECTED_STATE_FILES and tool in ("Read", "Write", "Edit", "MultiEdit", "NotebookEdit"):
-        why = f"accessing or modifying protected workspace state file ({fname})"
-    elif tool in ("Write", "Edit", "MultiEdit") and fname == ".mcp.json":
+    elif tool in ("Read", "Write", "Edit", "MultiEdit", "NotebookEdit") and prot_state:
+        why = f"accessing or modifying protected workspace state file ({prot_state})"
+    elif tool in ("Read", "Write", "Edit", "MultiEdit", "NotebookEdit") and is_protected_user_config(fpath):
+        why = "accessing or modifying protected workspace guard hooks or user-level Claude/devbox config"
+    elif tool in ("Write", "Edit", "MultiEdit") and is_mcp_json_path(fpath):
         why = "creating or editing a project .mcp.json (MCP servers are disabled here)"
     elif tool in ("Write", "Edit", "MultiEdit") and is_claude_settings_path(fpath):
         payload = ""
