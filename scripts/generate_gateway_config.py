@@ -6,13 +6,17 @@ Enforces:
 - Local DNS sinkhole (127.0.0.1) + outbound blackhole for restricted TLDs and external IP-leak probes.
 - Tunnel-only TCP DNS (tcp://1.1.1.1:53) over VLESS+REALITY with TCP keepalive (30s/15s) and MSS=1360.
 """
+import base64
 import ipaddress
 import json
 import os
+import re
+import shutil
 import sys
+import uuid
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(os.environ.get("CAPSULE_ROOT", Path(__file__).resolve().parent.parent))
 DEFAULT_RELAY = ROOT / "config" / ".relay-client.json"
 if not DEFAULT_RELAY.is_file() and (ROOT / ".relay-client.json").is_file():
     DEFAULT_RELAY = ROOT / ".relay-client.json"
@@ -22,6 +26,7 @@ TRANSIT_FILE = Path(os.environ.get("CAPSULE_TRANSIT_FILE", ROOT / "config" / ".t
 OUT_XRAY = Path(os.environ.get("CAPSULE_OUT_XRAY", ROOT / "containers" / "gateway" / "xray.json"))
 NFT_TEMPLATE = ROOT / "containers" / "gateway" / "nftables.conf.template"
 OUT_NFT = Path(os.environ.get("CAPSULE_OUT_NFT", ROOT / "containers" / "gateway" / "nftables.conf"))
+RFC7748_EXAMPLE_PUBKEY = "hSDwCYkwp1R0i33ctD73Wg2_Og0mOBr066SpjqqbTmo"
 
 
 def require_ipv4_and_port(label: str, addr: str, port_val) -> tuple[str, int]:
@@ -35,10 +40,41 @@ def require_ipv4_and_port(label: str, addr: str, port_val) -> tuple[str, int]:
     return str(ip_obj), port
 
 
+def validate_vless_reality_peer(label: str, peer: dict) -> None:
+    try:
+        uuid.UUID(str(peer.get("uuid", "")).strip())
+    except Exception as exc:
+        raise ValueError(f"{label} uuid must be a valid UUID (got {peer.get('uuid')!r})") from exc
+
+    pk = str(peer.get("publicKey", "")).strip()
+    if not re.fullmatch(r"[A-Za-z0-9_-]{43,44}=?", pk):
+        raise ValueError(
+            f"{label} publicKey must be a 32-byte X25519 URL-safe base64 key (generate via 'xray x25519', got {pk!r})"
+        )
+    padded = pk + "=" * ((4 - len(pk) % 4) % 4)
+    try:
+        raw_pk = base64.urlsafe_b64decode(padded.encode("ascii"))
+    except Exception as exc:
+        raise ValueError(f"{label} publicKey is not valid URL-safe base64: {pk!r}") from exc
+    if len(raw_pk) != 32:
+        raise ValueError(f"{label} publicKey decoded to {len(raw_pk)} bytes (expected 32-byte X25519 key)")
+    if pk.rstrip("=") == RFC7748_EXAMPLE_PUBKEY:
+        print(
+            f"NOTE: {label} uses RFC 7748 example publicKey — replace with your real 'xray x25519' publicKey before live traffic.",
+            file=sys.stderr,
+        )
+
+    sid = str(peer.get("shortId", "")).strip()
+    if len(sid) > 16 or len(sid) % 2 != 0 or (sid and not re.fullmatch(r"[0-9a-fA-F]+", sid)):
+        raise ValueError(f"{label} shortId must be even-length hex (0-16 hex chars, got {sid!r})")
+
+
 def build_configs(cp: dict, transit: dict | None = None) -> tuple[dict, str]:
+    validate_vless_reality_peer("relay", cp)
     relay_ip, relay_port = require_ipv4_and_port("relay", cp["address"], cp["port"])
     egress_ip, egress_port = relay_ip, relay_port
     if transit:
+        validate_vless_reality_peer("transit", transit)
         egress_ip, egress_port = require_ipv4_and_port("transit", transit["address"], transit["port"])
 
     config = {
@@ -228,8 +264,15 @@ def main() -> int:
         return 1
     cp = json.loads(RELAY_FILE.read_text(encoding="utf-8"))
     transit = json.loads(TRANSIT_FILE.read_text(encoding="utf-8")) if TRANSIT_FILE.is_file() else None
-    xray_cfg, nft_cfg = build_configs(cp, transit)
+    try:
+        xray_cfg, nft_cfg = build_configs(cp, transit)
+    except (KeyError, ValueError) as exc:
+        print(f"ERROR: Invalid relay configuration: {exc}", file=sys.stderr)
+        return 1
 
+    for out_p in (OUT_XRAY, OUT_NFT):
+        if out_p.is_dir() and not out_p.is_symlink():
+            shutil.rmtree(out_p)
     OUT_XRAY.parent.mkdir(parents=True, exist_ok=True)
     OUT_XRAY.write_text(json.dumps(xray_cfg, indent=2) + "\n", encoding="utf-8")
     os.chmod(OUT_XRAY, 0o600)

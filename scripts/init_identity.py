@@ -11,14 +11,35 @@ import hashlib
 import json
 import os
 import secrets
+import shutil
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(os.environ.get("CAPSULE_ROOT", Path(__file__).resolve().parent.parent))
+DEFAULT_EXAMPLE_MARKERS = ("203.0.113.10", "198.51.100.42", "corp-internal", "prod-bastion")
 
 
 def gen_mac() -> str:
     b = [0x02, *[secrets.randbelow(256) for _ in range(5)]]
     return ":".join(f"{x:02x}" for x in b)
+
+
+def clean_accidental_dir(p: Path) -> None:
+    if p.is_dir() and not p.is_symlink():
+        shutil.rmtree(p)
+
+
+def write_marker_hashes(mh_path: Path, tokens: list[str], *, salt: str | None = None) -> int:
+    use_salt = salt or f"capsule-policy-{secrets.token_hex(4)}:"
+    hashes = sorted(
+        {
+            hashlib.sha256((use_salt + tok.strip().lower().strip(".-")).encode("utf-8")).hexdigest()[:16]
+            for tok in tokens
+            if len(tok.strip().strip(".-")) >= 5
+        }
+    )
+    mh_path.write_text(json.dumps({"salt": use_salt, "hashes": hashes}, indent=2) + "\n", encoding="utf-8")
+    os.chmod(mh_path, 0o644)
+    return len(hashes)
 
 
 def main() -> int:
@@ -33,8 +54,12 @@ def main() -> int:
     args = ap.parse_args()
 
     ws_dir = ROOT / "containers" / "workspace"
+    ws_dir.mkdir(parents=True, exist_ok=True)
+    (ROOT / "projects").mkdir(parents=True, exist_ok=True)
+
     mid_path = ws_dir / "machine-id"
-    if mid_path.exists() and not args.force:
+    clean_accidental_dir(mid_path)
+    if mid_path.is_file() and not args.force:
         mid = mid_path.read_text(encoding="utf-8").strip()
         print(f"[keep] containers/workspace/machine-id already exists: {mid[:6]}..{mid[-6:]}")
     else:
@@ -50,23 +75,18 @@ def main() -> int:
         txt = env_ex.read_text(encoding="utf-8").replace("02:42:ac:1e:32:0a", mac)
         env_path.write_text(txt, encoding="utf-8")
         os.chmod(env_path, 0o600)
-        print(f"[init] Created .env (0600) with unique MAC {mac} — edit EXPECTED_IP & PROJECTS_DIR next.")
+        print(f"[init] Created .env (0600) with unique MAC {mac} — edit EXPECTED_IP & RELAY_ENTRY_IP next.")
     else:
         print(f"[info] Suggested locally-administered MAC (if needed): {gen_mac()}")
 
+    mh_path = ws_dir / "marker-hashes.json"
+    clean_accidental_dir(mh_path)
     if args.markers:
-        salt = f"capsule-policy-{secrets.token_hex(4)}:"
-        hashes = sorted(
-            {
-                hashlib.sha256((salt + tok.strip().lower().strip(".-")).encode("utf-8")).hexdigest()[:16]
-                for tok in args.markers
-                if len(tok.strip().strip(".-")) >= 5
-            }
-        )
-        mh_path = ws_dir / "marker-hashes.json"
-        mh_path.write_text(json.dumps({"salt": salt, "hashes": hashes}, indent=2) + "\n", encoding="utf-8")
-        os.chmod(mh_path, 0o600)
-        print(f"[init] Wrote {len(hashes)} salted SHA-256 marker hash(es) -> containers/workspace/marker-hashes.json")
+        cnt = write_marker_hashes(mh_path, list(args.markers))
+        print(f"[init] Wrote {cnt} salted SHA-256 marker hash(es) -> containers/workspace/marker-hashes.json")
+    elif not mh_path.is_file():
+        cnt = write_marker_hashes(mh_path, list(DEFAULT_EXAMPLE_MARKERS), salt="capsule-policy-v1:")
+        print(f"[init] Initialized default marker-hashes.json ({cnt} RFC 5737 baseline hashes)")
 
     return 0
 

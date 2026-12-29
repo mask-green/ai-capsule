@@ -11,7 +11,7 @@ init: ## Generate persistent machine-id, unique locally-administered MAC, and .e
 config: ## Render containers/gateway/xray.json (0600) & nftables.conf from config/.relay-client.json
 	python3 scripts/generate_gateway_config.py
 
-build: config ## Build gateway, tproxy, and workspace container images
+build: init config ## Initialize identity, render gateway rules, and build all 3 container images
 	docker compose build
 
 up: ## Run pre-flight checks and start all 3 capsule containers

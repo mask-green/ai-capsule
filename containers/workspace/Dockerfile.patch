@@ -1,5 +1,5 @@
 # Sub-second overlay rebuild for guard/hook updates without re-fetching apt/npm layers:
-# docker build -f workspace/Dockerfile.patch -t claude-us-workspace:local workspace
+# docker build -f containers/workspace/Dockerfile.patch -t claude-us-workspace:local containers/workspace
 FROM claude-us-workspace:local
 
 USER 0:0

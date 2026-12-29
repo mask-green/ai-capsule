@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="tests/test_guards.py"><img src="https://img.shields.io/badge/unit%20tests-14%2F14%20passing-10b981" alt="Unit Tests 14/14 Passing"/></a>
+  <a href="tests/test_guards.py"><img src="https://img.shields.io/badge/unit%20tests-17%2F17%20passing-10b981" alt="Unit Tests 17/17 Passing"/></a>
   <a href="docs/AUDIT_28_CHECKS.md"><img src="https://img.shields.io/badge/security%20audit-28%2F28%20invariants-10b981" alt="28/28 Invariants"/></a>
   <a href="docs/RESEARCH_FINDINGS.md"><img src="https://img.shields.io/badge/research-5%20field%20discoveries-f59e0b" alt="5 Field Discoveries"/></a>
   <a href="#quickstart"><img src="https://img.shields.io/badge/platform-macOS%20(arm64%20%2F%20x86__64)-0f172a" alt="macOS"/></a>

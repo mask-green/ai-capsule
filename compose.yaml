@@ -103,6 +103,7 @@ services:
       - ${PROJECTS_DIR:-./projects}:/workspace/projects
       - ./containers/workspace/machine-id:/etc/machine-id:ro
       - ./containers/workspace/machine-id:/var/lib/dbus/machine-id:ro
+      - ./containers/workspace/marker-hashes.json:/etc/devbox/marker-hashes.json:ro
     networks:
       claude_us_internal:
         ipv4_address: 172.30.50.10

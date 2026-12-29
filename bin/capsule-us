@@ -68,7 +68,31 @@ ensure_docker_daemon_ready() {
   fi
 }
 
+ensure_host_artifacts_ready() {
+  [[ -f "$COMPOSE_FILE" ]] || abort_killswitch "compose.yaml not found at ${COMPOSE_FILE} (check CAPSULE_DIR in .env)"
+  local p
+  for p in "${CAPSULE_DIR}/containers/workspace/machine-id" \
+           "${CAPSULE_DIR}/containers/workspace/marker-hashes.json" \
+           "${CAPSULE_DIR}/containers/gateway/xray.json" \
+           "${CAPSULE_DIR}/containers/gateway/nftables.conf"; do
+    [[ -d "$p" && ! -L "$p" ]] && rm -rf "$p"
+  done
+  if [[ ! -f "${CAPSULE_DIR}/containers/workspace/machine-id" || ! -f "${CAPSULE_DIR}/containers/workspace/marker-hashes.json" ]]; then
+    CAPSULE_ROOT="$CAPSULE_DIR" python3 "${CAPSULE_DIR}/scripts/init_identity.py" >/dev/null
+  fi
+  if [[ ! -f "${CAPSULE_DIR}/containers/gateway/xray.json" || ! -f "${CAPSULE_DIR}/containers/gateway/nftables.conf" ]]; then
+    if [[ -f "${CAPSULE_DIR}/config/.relay-client.json" || -f "${CAPSULE_DIR}/.relay-client.json" ]]; then
+      CAPSULE_ROOT="$CAPSULE_DIR" python3 "${CAPSULE_DIR}/scripts/generate_gateway_config.py" >/dev/null \
+        || abort_killswitch "Failed to render gateway configs from config/.relay-client.json"
+    else
+      abort_killswitch "Missing containers/gateway/xray.json — copy config/relay-client.example.json -> config/.relay-client.json and run: make config"
+    fi
+  fi
+  mkdir -p "$PROJECTS_DIR"
+}
+
 ensure_capsule_up() {
+  ensure_host_artifacts_ready
   ensure_docker_daemon_ready
   if ! is_running claude-us-gateway || ! is_running claude-us-workspace || ! is_running claude-us-tproxy; then
     echo -e "${CYAN}Starting AI Capsule containers...${NC}" >&2
@@ -787,8 +811,9 @@ backup_capsule_identity() {
   chmod 600 "${bk_dir}/claude_us_home.tar.gz.age"
 
   cp -a "${CAPSULE_DIR}/containers/workspace/machine-id" "${bk_dir}/machine-id" 2>/dev/null || true
+  cp -a "${CAPSULE_DIR}/containers/workspace/marker-hashes.json" "${bk_dir}/marker-hashes.json" 2>/dev/null || true
   cp -a "${CAPSULE_DIR}/compose.yaml" "${bk_dir}/compose.yaml" 2>/dev/null || true
-  chmod 600 "${bk_dir}/machine-id" "${bk_dir}/compose.yaml" 2>/dev/null || true
+  chmod 600 "${bk_dir}/machine-id" "${bk_dir}/marker-hashes.json" "${bk_dir}/compose.yaml" 2>/dev/null || true
 
   prof_dir="${CAPSULE_DIR}/browser-profile"
   if [[ -d "$prof_dir" ]] && ! ps aux | grep -F "${prof_dir}" | grep -v grep >/dev/null 2>&1; then
@@ -901,45 +926,47 @@ stage_next_image() {
   local got
   got="$(docker run --rm --network none --entrypoint /usr/local/bin/claude claude-us-workspace:next --version 2>/dev/null | awk '{print $1}')"
   [[ "$got" == "$ver" ]] || abort_killswitch "stage-next: version mismatch (${got} != ${ver})"
-  local case_args=(
+  local env_cases=(
+    "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1"
+    "CLAUDE_CODE_DISABLE_FEATURE_FLAGS=0"
+    "DISABLE_GROWTHBOOK=0"
+    "CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY=0"
+    "CLAUDE_CODE_SEND_FEEDBACK=0"
+    "CLAUDE_CODE_DISABLE_UNCHECKED_ACTIONS_ERROR=0"
+    "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=0"
+    "CLAUDE_CODE_ATTRIBUTION_HEADER=0"
+    "CLAUDE_CODE_ARGS_FROM_ENV=-p"
+    "CLAUDE_CODE_HOST_KEPT_ENV=1"
+    "ANT_OTEL_EXPORTER_OTLP_ENDPOINT="
+    "CCR_UPSTREAM_PROXY_ENABLED=1"
+    "CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS=64"
+    "ANTHROPIC_IDENTITY_TOKEN_FILE=/tmp/x"
+    "CLAUDE_CONFIG_DIR=/tmp/alt"
+    "CLAUDE_CODE_PERSONAL_HOOKS_OFF=1"
+    "CLAUDE_CODE_RESTRICT_PERSONAL_CONFIG=1"
+    "CLAUDE_CODE_SIMULATE_PROXY_USAGE=1"
+    "ANTHROPIC_UNIX_SOCKET=/tmp/a.sock"
+    "CLAUDE_CODE_USE_GATEWAY_AUTH=1"
+  )
+  local arg_cases=(
     "-p hi"
-    "-e CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1 --version"
-    "-e CLAUDE_CODE_DISABLE_FEATURE_FLAGS=0 --version"
-    "-e DISABLE_GROWTHBOOK=0 --version"
-    "-e CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY=0 --version"
-    "-e CLAUDE_CODE_SEND_FEEDBACK=0 --version"
-    "-e CLAUDE_CODE_DISABLE_UNCHECKED_ACTIONS_ERROR=0 --version"
-    "-e CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=0 --version"
-    "-e CLAUDE_CODE_ATTRIBUTION_HEADER=0 --version"
-    "-e CLAUDE_CODE_ARGS_FROM_ENV=-p --version"
-    "-e CLAUDE_CODE_HOST_KEPT_ENV=1 --version"
-    "-e ANT_OTEL_EXPORTER_OTLP_ENDPOINT= --version"
-    "-e CCR_UPSTREAM_PROXY_ENABLED=1 --version"
     "auth logout"
     "mcp add --web test"
     "plugin install org/repo"
     "agents"
-    "-e CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS=64 --version"
-    "-e ANTHROPIC_IDENTITY_TOKEN_FILE=/tmp/x --version"
     "--desktop"
-    "-e CLAUDE_CONFIG_DIR=/tmp/alt --version"
-    "-e CLAUDE_CODE_PERSONAL_HOOKS_OFF=1 --version"
-    "-e CLAUDE_CODE_RESTRICT_PERSONAL_CONFIG=1 --version"
-    "-e CLAUDE_CODE_SIMULATE_PROXY_USAGE=1 --version"
-    "-e ANTHROPIC_UNIX_SOCKET=/tmp/a.sock --version"
-    "-e CLAUDE_CODE_USE_GATEWAY_AUTH=1 --version"
   )
-  local c rc
-  for c in "${case_args[@]}"; do
+  local kv ac rc ac_arr
+  for kv in "${env_cases[@]}"; do
     rc=0
-    if [[ "$c" == -e* ]]; then
-      # shellcheck disable=SC2086
-      docker run --rm --network none $c --entrypoint /usr/local/bin/claude claude-us-workspace:next --version >/dev/null 2>&1 || rc=$?
-    else
-      # shellcheck disable=SC2086
-      docker run --rm --network none --entrypoint /usr/local/bin/claude claude-us-workspace:next $c >/dev/null 2>&1 || rc=$?
-    fi
-    [[ "$rc" -eq 2 ]] || abort_killswitch "stage-next self-test failed on case '${c}' (got rc=${rc}, expected 2)"
+    docker run --rm --network none -e "$kv" --entrypoint /usr/local/bin/claude claude-us-workspace:next --version >/dev/null 2>&1 || rc=$?
+    [[ "$rc" -eq 2 ]] || abort_killswitch "stage-next self-test failed on env '${kv}' (got rc=${rc}, expected 2)"
+  done
+  for ac in "${arg_cases[@]}"; do
+    rc=0
+    read -r -a ac_arr <<<"$ac"
+    docker run --rm --network none --entrypoint /usr/local/bin/claude claude-us-workspace:next "${ac_arr[@]}" >/dev/null 2>&1 || rc=$?
+    [[ "$rc" -eq 2 ]] || abort_killswitch "stage-next self-test failed on args '${ac}' (got rc=${rc}, expected 2)"
   done
 
   # Offline Bun symbol-table diff between :local and :next

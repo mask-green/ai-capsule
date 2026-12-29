@@ -6,7 +6,7 @@
   "network": "raw",
   "fingerprint": "firefox",
   "serverName": "www.microsoft.com",
-  "publicKey": "REPLACE_WITH_VLESS_REALITY_PUBLIC_KEY",
+  "publicKey": "hSDwCYkwp1R0i33ctD73Wg2_Og0mOBr066SpjqqbTmo",
   "shortId": "0123456789abcdef",
   "spiderX": "/en-us/"
 }

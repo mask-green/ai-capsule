@@ -243,6 +243,81 @@ class ContentGuardTests(unittest.TestCase):
             self.assertEqual(r.returncode, 0)
             self.assertIn("SKIP | host_offline", (log_dir / "capsule-daily-audit.log").read_text(encoding="utf-8"))
 
+    def test_fresh_clone_init_and_accidental_dir_recovery(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            (td_p / "containers" / "workspace").mkdir(parents=True)
+            # Simulate Docker accidentally creating bind-mount targets as directories before `make init`
+            (td_p / "containers" / "workspace" / "machine-id").mkdir()
+            (td_p / "containers" / "workspace" / "marker-hashes.json").mkdir()
+            (td_p / ".env.example").write_text((ROOT / ".env.example").read_text(encoding="utf-8"), encoding="utf-8")
+
+            r = subprocess.run(
+                ["python3", str(INIT_ID), "--markers", "secret-bastion-host", "192.0.2.99"],
+                env={**os.environ, "CAPSULE_ROOT": str(td_p)},
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            self.assertEqual(r.returncode, 0, r.stderr)
+            mid = (td_p / "containers" / "workspace" / "machine-id").read_text(encoding="utf-8").strip()
+            self.assertEqual(len(mid), 32)
+            env_txt = (td_p / ".env").read_text(encoding="utf-8")
+            # Ensure optional /Users/yourname path overrides are commented out by default
+            for line in env_txt.splitlines():
+                if not line.lstrip().startswith("#") and "=" in line:
+                    self.assertNotIn("/Users/yourname", line)
+            self.assertTrue((td_p / "projects").is_dir())
+            mh_file = td_p / "containers" / "workspace" / "marker-hashes.json"
+            self.assertTrue(mh_file.is_file())
+            r_hook = run_hook(
+                "prompt",
+                {"prompt": "Connect to secret-bastion-host on port 22", "_selftest_ny_hhmm": "12:00"},
+                {"CLAUDE_MARKER_HASHES_FILE": str(mh_file)},
+            )
+            self.assertEqual(r_hook.returncode, 2)
+
+    def test_gateway_generator_rejects_hostname_and_malformed_reality_key(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            base_cfg = json.loads((ROOT / "config" / "relay-client.example.json").read_text(encoding="utf-8"))
+            for bad_patch in (
+                {"address": "relay.example.com"},
+                {"publicKey": "REPLACE_WITH_VLESS_REALITY_PUBLIC_KEY"},
+                {"shortId": "zz_not_hex"},
+            ):
+                bad_file = td_p / "bad-relay.json"
+                bad_file.write_text(json.dumps({**base_cfg, **bad_patch}), encoding="utf-8")
+                r = subprocess.run(
+                    ["python3", str(GEN_GW)],
+                    env={
+                        **os.environ,
+                        "CAPSULE_RELAY_FILE": str(bad_file),
+                        "CAPSULE_OUT_XRAY": str(td_p / "x.json"),
+                        "CAPSULE_OUT_NFT": str(td_p / "n.conf"),
+                    },
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
+                self.assertNotEqual(r.returncode, 0, f"Expected failure for {bad_patch}")
+
+    def test_repository_english_only_and_stage_next_docker_arg_order(self):
+        for p in ROOT.rglob("*"):
+            if ".git" in p.parts or "__pycache__" in p.parts or p.suffix == ".pyc" or not p.is_file():
+                continue
+            txt = p.read_text(encoding="utf-8")
+            self.assertFalse(
+                any(0x0400 <= ord(ch) <= 0x04FF for ch in txt),
+                f"Cyrillic codepoint detected in {p.relative_to(ROOT)}",
+            )
+        capsule_sh = (ROOT / "bin" / "capsule-us").read_text(encoding="utf-8")
+        # Regression check: never expand `--version` before `--entrypoint` in `docker run`
+        for line in capsule_sh.splitlines():
+            if "docker run" in line and "--entrypoint" in line:
+                before_ep = line.split("--entrypoint", 1)[0]
+                self.assertNotIn("--version", before_ep)
+
 
 if __name__ == "__main__":
     unittest.main()

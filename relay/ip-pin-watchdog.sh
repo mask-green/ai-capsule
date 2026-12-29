@@ -46,7 +46,7 @@ if [[ "$res1" == "EMPTY" ]]; then
   printf '%s\n' "$streak" > "$FAIL_STATE"
   if [[ "$streak" -eq 3 ]]; then
     echo "[$(ts)] WARNING | 3 consecutive empty trace probes on ${WATCHDOG_SOCKS}" >> "$LOG_FILE"
-    send_alert "⚠️ <b>AI Capsule Relay WARNING</b>: 3 consecutive timeout probes on ${RELAY_CONTAINER}"
+    send_alert "[WARN] <b>AI Capsule Relay WARNING</b>: 3 consecutive timeout probes on ${RELAY_CONTAINER}"
   fi
   exit 0
 fi
@@ -56,7 +56,7 @@ if [[ -f "$FAIL_STATE" ]]; then
   rm -f "$FAIL_STATE"
   if [[ "${prev:-0}" -ge 3 ]]; then
     echo "[$(ts)] RESOLVED | upstream connectivity restored (${res1})" >> "$LOG_FILE"
-    send_alert "✅ <b>AI Capsule Relay RESOLVED</b>: upstream trace restored (<code>${res1}</code>)"
+    send_alert "[OK] <b>AI Capsule Relay RESOLVED</b>: upstream trace restored (<code>${res1}</code>)"
   fi
 fi
 
@@ -70,7 +70,7 @@ res2="$(probe_once)"
 if [[ "$res2" != "EMPTY" && "$res2" != "${EXPECTED_IP}|${EXPECTED_LOC}" ]]; then
   docker stop "$RELAY_CONTAINER" >/dev/null 2>&1 || true
   echo "[$(ts)] CRITICAL | IP DRIFT DETECTED (${res1} -> ${res2}, expected ${EXPECTED_IP}|${EXPECTED_LOC}) — relay stopped fail-closed!" >> "$LOG_FILE"
-  send_alert "⛔ <b>CRITICAL: AI Capsule Relay FAIL-CLOSED</b>
+  send_alert "[CRITICAL] <b>AI Capsule Relay FAIL-CLOSED</b>
 Detected egress drift: <code>${res2}</code> (expected <code>${EXPECTED_IP}|${EXPECTED_LOC}</code>).
 Container <code>${RELAY_CONTAINER}</code> stopped immediately."
   exit 2
