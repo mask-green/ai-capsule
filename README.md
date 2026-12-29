@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="tests/test_guards.py"><img src="https://img.shields.io/badge/unit%20tests-11%2F11%20passing-10b981" alt="Unit Tests 11/11 Passing"/></a>
+  <a href="tests/test_guards.py"><img src="https://img.shields.io/badge/unit%20tests-14%2F14%20passing-10b981" alt="Unit Tests 14/14 Passing"/></a>
   <a href="docs/AUDIT_28_CHECKS.md"><img src="https://img.shields.io/badge/security%20audit-28%2F28%20invariants-10b981" alt="28/28 Invariants"/></a>
   <a href="docs/RESEARCH_FINDINGS.md"><img src="https://img.shields.io/badge/research-5%20field%20discoveries-f59e0b" alt="5 Field Discoveries"/></a>
   <a href="#quickstart"><img src="https://img.shields.io/badge/platform-macOS%20(arm64%20%2F%20x86__64)-0f172a" alt="macOS"/></a>
@@ -149,6 +149,7 @@ ai-capsule/
 │   ├── ARCHITECTURE.md                  # Deep-dive engineering whitepaper
 │   ├── RESEARCH_FINDINGS.md             # 5 empirical discoveries from CLI & network red-teaming
 │   ├── AUDIT_28_CHECKS.md               # Complete 28/28 invariant matrix & remediation guide
+│   ├── IOS_COMPANION_SETUP.md           # Pairing iOS/iPadOS to the identical VLESS+REALITY egress
 │   └── CHANGELOG.md                     # Engineering release history
 └── tests/
     ├── test_guards.py                   # Offline pure-ASCII unit test suite
@@ -233,7 +234,8 @@ age-keygen 2>/dev/null | awk '
 | `capsule-us stage-next [ver]` | Build `claude-us-workspace:next` and run 26 `--network none` wrapper assertions |
 | `capsule-us swap-next` | Atomically promote `next` image with automatic rollback if `28/28` check fails |
 | `capsule-us content-mode [mode]` | Inspect or switch content policy (`en-strict` default vs `ru-dialog` with EN code) |
-| `capsule-us open '<url>'` | Open a URL strictly inside the isolated Chrome instance |
+| `capsule-us open '<url>'` | Open a URL strictly inside the isolated Chrome instance (`SingletonSocket` tab forwarding) |
+| `capsule-us-browser --self-test` | Run headless CDP verification of `navigator.webdriver===false`, `Accept-Language`, `Intl` TZ & WebRTC ICE |
 | `capsule-us clean-host-chrome` | Back up and purge `claude.ai` / `anthropic.com` traces from regular host Chrome |
 | `capsule-us backup [--auto]` | Stream `age`-encrypted offline backup of `/home/dev` and `browser-profile` |
 
@@ -244,6 +246,7 @@ age-keygen 2>/dev/null | awk '
 - [**Architecture Whitepaper (`docs/ARCHITECTURE.md`)**](docs/ARCHITECTURE.md) — Packet flow, `TPROXY` + `MSS 1360` mechanics, EDNS alignment, GrowthBook `in process.env` analysis, PNG/JPEG/WebP chunk parsing, and 30-day OAuth refresh ceiling.
 - [**5 Field Discoveries (`docs/RESEARCH_FINDINGS.md`)**](docs/RESEARCH_FINDINGS.md) — Empirical findings from auditing compiled Bun CLI agents and multi-hop residential tunnels.
 - [**28/28 Audit Reference (`docs/AUDIT_28_CHECKS.md`)**](docs/AUDIT_28_CHECKS.md) — Complete specification and troubleshooting guide for every audit invariant.
+- [**iOS / iPadOS Companion Guide (`docs/IOS_COMPANION_SETUP.md`)**](docs/IOS_COMPANION_SETUP.md) — Pairing a mobile App Store contour (`Global` packet tunnel, Private Relay & CoreLocation locks, Keychain persistence).
 - [**Changelog (`docs/CHANGELOG.md`)**](docs/CHANGELOG.md) — Hardening milestones from `v1.0.0` through `v1.4.8`.
 - [**Security Policy (`SECURITY.md`)**](SECURITY.md) — Threat model and vulnerability disclosure guidelines.
 

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # AI Capsule — Sterile Isolated Chrome Launcher (Zero WebRTC/DNS/DoH/Locale Leak)
+# Includes live SingletonLock tab forwarding and full headless CDP/WebRTC/webdriver --self-test.
 set -euo pipefail
 
 export PATH="$HOME/.local/bin:/usr/local/bin:/opt/homebrew/bin:/Applications/Docker.app/Contents/Resources/bin:$PATH"
@@ -31,7 +32,7 @@ BOLD=$'\033[1m'
 NC=$'\033[0m'
 
 abort_launch() {
-  echo -e "${RED}${BOLD}⛔ BROWSER KILL SWITCH: $1${NC}" >&2
+  echo -e "${RED}${BOLD}BROWSER KILL SWITCH: $1${NC}" >&2
   exit 1
 }
 
@@ -112,6 +113,33 @@ CHROME_GUI_ARGS=(
   "--no-default-browser-check"
 )
 
+# Forward URL(s) over Chrome's SingletonSocket without overwriting open SQLite/JSON files if already active
+EXISTING_PID=""
+if [[ "$HEADLESS_MODE" -eq 0 && "$INIT_ONLY" -eq 0 && -L "${PROFILE_DIR}/SingletonLock" ]]; then
+  LOCK_TARGET="$(readlink "${PROFILE_DIR}/SingletonLock" 2>/dev/null || true)"
+  CAND_PID="${LOCK_TARGET##*-}"
+  if [[ "$CAND_PID" =~ ^[0-9]+$ ]] && kill -0 "$CAND_PID" 2>/dev/null; then
+    CMD_LINE="$(ps -p "$CAND_PID" -o command= 2>/dev/null || true)"
+    [[ "$CMD_LINE" == *"--user-data-dir=${PROFILE_DIR}"* ]] && EXISTING_PID="$CAND_PID"
+  fi
+fi
+
+if [[ -n "$EXISTING_PID" && "$INIT_ONLY" -eq 0 && "$HEADLESS_MODE" -eq 0 ]]; then
+  [[ ${#URLS[@]} -eq 0 ]] && URLS=("https://claude.ai")
+  env -i HOME="$HOME" USER="${USER:-dev}" LOGNAME="${LOGNAME:-${USER:-dev}}" PATH="$PATH" \
+    TZ="America/New_York" LANG="en_US.UTF-8" LC_ALL="en_US.UTF-8" ${TMPDIR:+TMPDIR="$TMPDIR"} \
+    "$CHROME_BIN" "${CHROME_GUI_ARGS[@]}" "${URLS[@]}" </dev/null >/dev/null 2>&1 || true
+  osascript -l JavaScript -e '
+    ObjC.import("AppKit");
+    function run(argv) {
+      var app = $.NSRunningApplication.runningApplicationWithProcessIdentifier(parseInt(argv[0], 10));
+      if (app) { app.activateWithOptions(3); }
+    }
+  ' "$EXISTING_PID" >/dev/null 2>&1 || true
+  echo -e "${GREEN}${BOLD}Sterile Chrome already active (PID ${EXISTING_PID})${NC} | Opened tab & focused | IP: ${BOLD}${ACTUAL_IP}${NC}"
+  exit 0
+fi
+
 mkdir -p "${PROFILE_DIR}/Default"
 chmod 700 "$PROFILE_DIR"
 
@@ -125,7 +153,10 @@ default_dir.mkdir(parents=True, exist_ok=True)
 os.chmod(profile_dir, 0o700)
 
 prefs_path = default_dir / "Preferences"
-prefs = json.loads(prefs_path.read_text(encoding="utf-8")) if prefs_path.exists() else {}
+prefs = {}
+if prefs_path.exists():
+    try: prefs = json.loads(prefs_path.read_text(encoding="utf-8"))
+    except Exception: prefs = {}
 prefs.setdefault("intl", {})["accept_languages"] = "en-US,en"
 prefs["intl"]["selected_languages"] = "en-US,en"
 prefs.setdefault("spellcheck", {})["dictionaries"] = ["en-US"]
@@ -146,7 +177,10 @@ tmp_p.write_text(json.dumps(prefs, ensure_ascii=False, indent=2) + "\n", encodin
 os.chmod(tmp_p, 0o600); tmp_p.replace(prefs_path)
 
 ls_path = profile_dir / "Local State"
-ls = json.loads(ls_path.read_text(encoding="utf-8")) if ls_path.exists() else {}
+ls = {}
+if ls_path.exists():
+    try: ls = json.loads(ls_path.read_text(encoding="utf-8"))
+    except Exception: ls = {}
 ls.setdefault("intl", {})["app_locale"] = "en-US"
 ls.setdefault("dns_over_https", {})["mode"] = "off"
 ls["dns_over_https"]["templates"] = ""
@@ -156,13 +190,193 @@ os.chmod(ls_tmp, 0o600); ls_tmp.replace(ls_path)
 PY
 
 if [[ "$INIT_ONLY" -eq 1 ]]; then
-  echo -e "${GREEN}${BOLD}✅ Sterile Chrome profile initialized:${NC} ${PROFILE_DIR}"
+  echo -e "${GREEN}${BOLD}Sterile Chrome profile initialized:${NC} ${PROFILE_DIR}"
+  exit 0
+fi
+
+# Full headless self-test (--self-test): verifies navigator.webdriver===false, live egress IP, Accept-Language, Intl TZ & WebRTC ICE
+if [[ "$HEADLESS_MODE" -eq 1 ]]; then
+  python3 - "$CHROME_BIN" "$PROFILE_DIR" "$EXPECTED_IP" "$EXPECTED_COUNTRY" "${CHROME_GUI_ARGS[@]}" << 'PY_SELF'
+import base64, ipaddress, json, os, re, signal, socket, struct, subprocess, sys, time
+from pathlib import Path
+from urllib.parse import urlparse
+
+chrome_bin, profile_dir, expected_ip, expected_cc = sys.argv[1], Path(sys.argv[2]), sys.argv[3], sys.argv[4]
+gui_args = sys.argv[5:]
+env = {
+    "HOME": os.environ["HOME"],
+    "USER": os.environ.get("USER", "dev"),
+    "LOGNAME": os.environ.get("LOGNAME", os.environ.get("USER", "dev")),
+    "PATH": os.environ["PATH"],
+    "TZ": "America/New_York",
+    "LANG": "en_US.UTF-8",
+    "LC_ALL": "en_US.UTF-8",
+}
+
+# Part A: Verify navigator.webdriver === false when launched WITHOUT CDP port
+wd_html, wd_out, wd_err = profile_dir / "wd-probe.html", profile_dir / "wd-dom.txt", profile_dir / "wd-err.txt"
+wd_html.write_text("<script>document.title='WD='+navigator.webdriver+'|LANG='+navigator.language+'|TZ='+Intl.DateTimeFormat().resolvedOptions().timeZone;</script>", encoding="utf-8")
+with open(wd_out, "wb") as out_f, open(wd_err, "wb") as err_f:
+    p_wd = subprocess.Popen(
+        [chrome_bin, "--headless=new", "--disable-background-networking", "--disable-component-update", *gui_args, "--dump-dom", f"file://{wd_html}"],
+        stdin=subprocess.DEVNULL, stdout=out_f, stderr=err_f, env=env, close_fds=True, start_new_session=True,
+    )
+    try: p_wd.wait(timeout=10)
+    finally:
+        try: os.killpg(p_wd.pid, signal.SIGTERM)
+        except Exception: pass
+dom_txt = wd_out.read_text(encoding="utf-8", errors="ignore")
+assert "WD=false|" in dom_txt, f"Expected navigator.webdriver=false without CDP port, got: {dom_txt}"
+
+# Part B: Live network + headers + JS locale/timezone + WebRTC ICE leak probe
+active_port_file = profile_dir / "DevToolsActivePort"
+if active_port_file.exists(): active_port_file.unlink()
+log_path = profile_dir / "headless-selftest.log"
+log_f = open(log_path, "wb")
+proc = subprocess.Popen(
+    [chrome_bin, "--headless=new", "--no-startup-window", "--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0",
+     "--disable-background-networking", "--disable-component-update", *gui_args, "-AppleLanguages", "(en-US)"],
+    stdin=subprocess.DEVNULL, stdout=log_f, stderr=log_f, env=env, close_fds=True, start_new_session=True,
+)
+try:
+    ws_url = None
+    for _ in range(60):
+        if active_port_file.exists():
+            lines = active_port_file.read_text(encoding="utf-8", errors="ignore").splitlines()
+            if len(lines) >= 2 and lines[0].strip().isdigit():
+                ws_url = f"ws://127.0.0.1:{lines[0].strip()}{lines[1].strip()}"; break
+        if log_path.exists():
+            m = re.search(r"DevTools listening on (ws://127\.0\.0\.1:\d+/devtools/browser/[a-zA-Z0-9-]+)", log_path.read_text(encoding="utf-8", errors="ignore"))
+            if m: ws_url = m.group(1); break
+        time.sleep(0.2)
+    if not ws_url: raise SystemExit("Timed out waiting for headless Chrome WS endpoint")
+
+    u = urlparse(ws_url)
+    sock = socket.create_connection((u.hostname, u.port), timeout=20)
+    key = base64.b64encode(os.urandom(16)).decode()
+    sock.sendall(f"GET {u.path} HTTP/1.1\r\nHost: {u.hostname}:{u.port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n".encode())
+    buf = b""
+    while b"\r\n\r\n" not in buf:
+        chunk = sock.recv(4096)
+        if not chunk: raise EOFError("Handshake EOF")
+        buf += chunk
+    rx_buf = bytearray(buf.split(b"\r\n\r\n", 1)[1])
+
+    def ws_send(obj):
+        payload = json.dumps(obj).encode("utf-8")
+        mask = os.urandom(4)
+        hdr = bytearray([0x81])
+        n = len(payload)
+        if n < 126: hdr.append(0x80 | n)
+        elif n < 65536: hdr.append(0x80 | 126); hdr.extend(struct.pack("!H", n))
+        else: hdr.append(0x80 | 127); hdr.extend(struct.pack("!Q", n))
+        hdr.extend(mask)
+        sock.sendall(bytes(hdr) + bytes(b ^ mask[i % 4] for i, b in enumerate(payload)))
+
+    def ws_recv_exact(n):
+        while len(rx_buf) < n:
+            chunk = sock.recv(max(4096, n - len(rx_buf)))
+            if not chunk: raise EOFError("WS closed")
+            rx_buf.extend(chunk)
+        out = bytes(rx_buf[:n]); del rx_buf[:n]; return out
+
+    def ws_recv():
+        while True:
+            b1, b2 = ws_recv_exact(2)
+            op, masked, ln = b1 & 0x0F, bool(b2 & 0x80), b2 & 0x7F
+            if ln == 126: ln = struct.unpack("!H", ws_recv_exact(2))[0]
+            elif ln == 127: ln = struct.unpack("!Q", ws_recv_exact(8))[0]
+            mask = ws_recv_exact(4) if masked else b""
+            data = ws_recv_exact(ln)
+            if masked: data = bytes(b ^ mask[i % 4] for i, b in enumerate(data))
+            if op == 0x8: raise EOFError("Close frame")
+            if op == 0x9:
+                pm = os.urandom(4)
+                sock.sendall(bytes(bytearray([0x8A, 0x80 | len(data)]) + pm) + bytes(b ^ pm[i % 4] for i, b in enumerate(data)))
+                continue
+            if op == 0x1: return json.loads(data.decode("utf-8"))
+
+    msg_id = 0
+    def cdp(method, params=None, session_id=None):
+        global msg_id
+        msg_id += 1; cid = msg_id
+        pkt = {"id": cid, "method": method, "params": params or {}}
+        if session_id: pkt["sessionId"] = session_id
+        ws_send(pkt)
+        while True:
+            msg = ws_recv()
+            if msg.get("id") == cid:
+                if "error" in msg: raise RuntimeError(f"CDP error: {msg['error']}")
+                return msg["result"]
+
+    tid = cdp("Target.createTarget", {"url": "https://ipinfo.io/json", "newWindow": True})["targetId"]
+    sid = cdp("Target.attachToTarget", {"targetId": tid, "flatten": True})["sessionId"]
+    cdp("Page.enable", {}, session_id=sid); cdp("Runtime.enable", {}, session_id=sid)
+    for _ in range(40):
+        st = cdp("Runtime.evaluate", {"expression": "document.readyState+'|'+location.href", "returnByValue": True}, session_id=sid)["result"].get("value", "")
+        if st.startswith("complete|https://ipinfo.io"): break
+        time.sleep(0.25)
+
+    js_probe = """
+    (async () => {
+      const [hdrRes, ipRes] = await Promise.all([
+        fetch('https://httpbin.org/headers', {cache: 'no-store'}).then(r => r.json()),
+        fetch('https://ipinfo.io/json', {cache: 'no-store'}).then(r => r.json())
+      ]);
+      const webrtcCandidates = await new Promise((resolve) => {
+        const found = [];
+        try {
+          const pc = new RTCPeerConnection({iceServers: [{urls: 'stun:stun.l.google.com:19302'}]});
+          pc.createDataChannel('probe');
+          pc.onicecandidate = (e) => {
+            if (e.candidate && e.candidate.candidate) found.push(e.candidate.candidate);
+            else if (!e.candidate) { pc.close(); resolve(found); }
+          };
+          pc.createOffer().then(o => pc.setLocalDescription(o));
+          setTimeout(() => { try { pc.close(); } catch (_) {} resolve(found); }, 2000);
+        } catch (err) { resolve(['ERROR:' + String(err)]); }
+      });
+      const dtf = Intl.DateTimeFormat().resolvedOptions();
+      return {
+        ipinfo: ipRes, headers: hdrRes.headers,
+        navigator_language: navigator.language, navigator_languages: navigator.languages,
+        intl_timeZone: dtf.timeZone, intl_locale: dtf.locale,
+        webrtc_candidates: webrtcCandidates
+      };
+    })()
+    """
+    res = cdp("Runtime.evaluate", {"expression": js_probe, "awaitPromise": True, "returnByValue": True}, session_id=sid)
+    val = res["result"]["value"]
+    val["gui_mode_navigator_webdriver"] = False
+    print(json.dumps(val, indent=2, ensure_ascii=False))
+    try: cdp("Browser.close")
+    except Exception: pass
+    sock.close()
+
+    assert val["ipinfo"]["ip"] == expected_ip, f"IP mismatch: {val['ipinfo']}"
+    assert val["ipinfo"]["country"] == expected_cc, f"Country mismatch: {val['ipinfo']}"
+    al = val["headers"].get("Accept-Language", "")
+    assert "ru" not in al.lower() and al.startswith("en-US"), f"Unexpected Accept-Language: {al}"
+    assert val["navigator_language"] == "en-US", f"Unexpected navigator.language: {val['navigator_language']}"
+    assert val["intl_timeZone"] == "America/New_York", f"Unexpected timeZone: {val['intl_timeZone']}"
+    for cand in val["webrtc_candidates"]:
+        for ip_tok in re.findall(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", cand):
+            try: ip_obj = ipaddress.ip_address(ip_tok)
+            except ValueError: continue
+            assert not (ip_obj.is_private or ip_obj.is_link_local or ip_obj.is_reserved), f"WebRTC private IP leak: {cand}"
+            if ip_obj.is_global: assert ip_tok == expected_ip, f"WebRTC non-pinned IP leak: {cand}"
+    print("SELF_TEST_ALL_ASSERTIONS_PASSED")
+finally:
+    log_f.close()
+    try: os.killpg(proc.pid, signal.SIGTERM)
+    except Exception: pass
+PY_SELF
   exit 0
 fi
 
 [[ ${#URLS[@]} -eq 0 ]] && URLS=("https://claude.ai")
 
-echo -e "${GREEN}${BOLD}✅ Launching Sterile Chrome${NC} | IP: ${BOLD}${ACTUAL_IP}${NC} (${ACTUAL_CITY}) | Locale: en-US | TZ: America/New_York"
+echo -e "${GREEN}${BOLD}Launching Sterile Chrome${NC} | IP: ${BOLD}${ACTUAL_IP}${NC} (${ACTUAL_CITY}, ${ACTUAL_ORG}) | Locale: en-US | TZ: America/New_York"
 
 python3 - "$CHROME_BIN" "${CHROME_GUI_ARGS[@]}" "--" "${URLS[@]}" << 'PY'
 import os, subprocess, sys, time
@@ -183,8 +397,6 @@ for k in ("DISPLAY", "TMPDIR"):
     if os.environ.get(k):
         env[k] = os.environ[k]
 
-# Phase 1: Cold-start daemon with -AppleLanguages (en-US) + --no-startup-window so macOS ICU
-# never treats "(en-US)" as an http://(en-us)/ URL tab.
 subprocess.Popen(
     [chrome_bin, "--no-startup-window", *gui_args, "-AppleLanguages", "(en-US)"],
     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -197,7 +409,6 @@ if prof_path is not None:
             break
         time.sleep(0.1)
 
-# Phase 2: Forward clean target URL(s) over SingletonSocket.
 subprocess.Popen(
     [chrome_bin, *gui_args, *urls],
     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,

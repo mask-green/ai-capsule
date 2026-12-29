@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Daily read-only technical audit of the AI Capsule (0 LLM tokens).
-# Runs: capsule-us check + capsule-us vet-ip. Alerts Telegram ONLY on confirmed failure.
+# Features: host-uplink wait after sleep, 60s retry-before-alert, Wi-Fi SNR + direct-route diagnostics,
+# sterile-volume weekly age auto-backup, Monday flake digest, 72h proactive OAuth ceiling alert,
+# calm AUTH_EXPIRED reminder, monthly billing reminder, and background stage-next pre-build.
 set -uo pipefail
 
 export PATH="$HOME/.local/bin:/usr/local/bin:/opt/homebrew/bin:/Applications/Docker.app/Contents/Resources/bin:/usr/sbin:/usr/bin:/bin"
@@ -38,24 +40,88 @@ if [[ "$SCHEDULED_RUN" -eq 1 && -f "$DONE_STATE" && "$(cat "$DONE_STATE" 2>/dev/
   exit 0
 fi
 mark_done() { printf '%s\n' "$TODAY_YMD" > "$DONE_STATE" && chmod 600 "$DONE_STATE"; }
+if [[ -f "$LOG" && "$(stat -f%z "$LOG" 2>/dev/null || echo 0)" -gt 524288 ]]; then
+  mv -f "$LOG" "${LOG}.1"
+fi
 touch "$LOG" && chmod 600 "$LOG"
 
 ts() { date "+%Y-%m-%d %H:%M:%S %Z"; }
 
 send_tg_alert() {
   local msg="$1"
-  [[ -r "$CAPSULE_TG_ENV_FILE" ]] || return 0
+  if [[ "${CAPSULE_AUDIT_DRY_TG:-0}" == "1" ]]; then
+    echo "[$(ts)] DRY_TG | $(printf '%s' "$msg" | tr '\n' ' ')" >> "$LOG"
+    return 0
+  fi
+  [[ -r "$CAPSULE_TG_ENV_FILE" ]] || return 1
   # shellcheck disable=SC1090
   source "$CAPSULE_TG_ENV_FILE"
-  [[ -n "${TG_TOKEN:-}" && -n "${TG_CHAT_ID:-}" ]] || return 0
+  [[ -n "${TG_TOKEN:-}" && -n "${TG_CHAT_ID:-}" ]] || return 1
   printf '%s' "$msg" | curl --config /dev/fd/3 -fsS --max-time 15 -X POST \
     -d "chat_id=${TG_CHAT_ID}" -d "parse_mode=HTML" --data-urlencode text@- >/dev/null 2>&1 \
-    3< <(printf 'url = "https://api.telegram.org/bot%s/sendMessage"\n' "$TG_TOKEN") || true
+    3< <(printf 'url = "https://api.telegram.org/bot%s/sendMessage"\n' "$TG_TOKEN")
 }
+
+maybe_weekly_flake_report() {
+  local state="${LOG_DIR}/capsule-flake-report.state" week
+  week="${CAPSULE_AUDIT_FAKE_WEEK:-$(date +%G-W%V)}"
+  [[ -f "$state" && "$(cat "$state" 2>/dev/null)" == "$week" ]] && return 0
+  local digest
+  digest="$(python3 - "$LOG" << 'PY_FLAKE'
+import re, sys
+from datetime import datetime, timedelta
+from collections import Counter
+cut = datetime.now() - timedelta(days=7)
+cnt, checks, cur_ok = Counter(), Counter(), False
+real_days, skip_days = set(), set()
+for line in open(sys.argv[1], encoding="utf-8", errors="ignore"):
+    m = re.match(r"\[(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) [A-Z]+\] (PASS|FLAKY|AUTH_EXPIRED|SKIP|FAIL) ", line)
+    if m:
+        cur_ok = datetime.strptime(m.group(1), "%Y-%m-%d %H:%M:%S") >= cut
+        if cur_ok:
+            day = m.group(1)[:10]
+            if m.group(2) == "SKIP": skip_days.add(day)
+            else: cnt[m.group(2)] += 1; real_days.add(day)
+        continue
+    f = re.match(r"\s+FAIL\s+(\d\d)\.", line)
+    if f and cur_ok: checks[f.group(1)] += 1
+cnt["SKIP"] = len(skip_days - real_days)
+top = ", ".join(f"#{k}x{v}" for k, v in checks.most_common(5)) or "none"
+print(f"PASS={cnt['PASS']} FLAKY={cnt['FLAKY']} AUTH_EXPIRED={cnt['AUTH_EXPIRED']} SKIP={cnt['SKIP']} FAIL={cnt['FAIL']} | top checks: {top}")
+PY_FLAKE
+)" || return 0
+  echo "[$(ts)] WEEKLY | ${digest}" >> "$LOG"
+  send_tg_alert "<b>AI Capsule — weekly audit digest</b>
+${digest}" && { echo "$week" > "$state"; chmod 600 "$state"; }
+}
+
+maybe_weekly_backup() {
+  local bk_needed=0
+  if [[ "$(date +%u)" == "7" ]]; then
+    bk_needed=1
+  else
+    local recent
+    recent="$(find "$BACKUP_ROOT" -maxdepth 1 -type d -name 'capsule-identity-auto-*' -mtime -7 2>/dev/null | head -n 1 || true)"
+    [[ -z "$recent" ]] && bk_needed=1
+  fi
+  if [[ "$bk_needed" -eq 1 ]]; then
+    local today_bk
+    today_bk="$(find "$BACKUP_ROOT" -maxdepth 1 -type d -name "capsule-identity-auto-$(date +%Y%m%d)-*" 2>/dev/null | head -n 1 || true)"
+    if [[ -z "$today_bk" ]]; then
+      if "$CAPSULE_BIN" backup --auto >> "$LOG" 2>&1; then
+        echo "[$(ts)] BACKUP | weekly auto-backup OK (kept last 3)" >> "$LOG"
+      else
+        echo "[$(ts)] WARN | weekly auto-backup failed" >> "$LOG"
+      fi
+    fi
+  fi
+}
+
+SYSPROF_BIN="${CAPSULE_AUDIT_SYSPROF_BIN:-/usr/sbin/system_profiler}"
 
 wifi_snr() {
   local wifi_part route_part="relay=n/a"
-  wifi_part="$(/usr/sbin/system_profiler SPAirPortDataType 2>/dev/null | awk '
+  wifi_part="$("$SYSPROF_BIN" SPAirPortDataType 2>/dev/null | awk '
     /Current Network Information:/ {cur=1}
     cur && /Signal \/ Noise:/ {gsub(/^ +/,""); sn=$0}
     cur && /Transmit Rate:/ {gsub(/^ +/,""); tr=$0}
@@ -69,13 +135,19 @@ wifi_snr() {
   if [[ -n "$RELAY_ENTRY_IP" ]]; then
     local r_if
     r_if="$(/sbin/route -n get "$RELAY_ENTRY_IP" 2>/dev/null | awk '/interface:/ {print $2; exit}' || true)"
-    [[ -n "$r_if" ]] && route_part="relay=${r_if}"
+    if [[ -z "$r_if" ]]; then route_part="relay=unknown"
+    elif [[ "$r_if" == utun* ]]; then route_part="relay=${r_if}(WARN:loop_risk)"
+    else route_part="relay=${r_if}(DIRECT)"
+    fi
   fi
   printf '%s | %s' "$wifi_part" "$route_part"
 }
 
+IFCONFIG_BIN="${CAPSULE_AUDIT_IFCONFIG_BIN:-/sbin/ifconfig}"
+UPLINK_WAIT_MAX="${CAPSULE_AUDIT_UPLINK_WAIT_SEC:-$([[ "$SCHEDULED_RUN" -eq 1 ]] && echo 45 || echo 120)}"
+
 has_physical_ipv4_uplink() {
-  /sbin/ifconfig 2>/dev/null | awk '
+  "$IFCONFIG_BIN" 2>/dev/null | awk '
     /^[a-z0-9]+:/ {
       if (iface ~ /^en[0-9]+$/ && active && has_v4) { found=1; exit 0 }
       iface=$1; sub(/:$/, "", iface); active=0; has_v4=0
@@ -87,9 +159,9 @@ has_physical_ipv4_uplink() {
 }
 
 wait_for_host_uplink() {
-  local waited=0 max_wait=45
+  local waited=0
   while ! has_physical_ipv4_uplink; do
-    (( waited >= max_wait )) && break
+    (( waited >= UPLINK_WAIT_MAX )) && break
     sleep 5; waited=$((waited + 5))
   done
   if ! has_physical_ipv4_uplink; then
@@ -97,11 +169,26 @@ wait_for_host_uplink() {
       exit 0
     fi
     [[ "$SCHEDULED_RUN" -eq 1 ]] && { printf '%s\n' "$TODAY_YMD" > "$SKIP_STATE"; chmod 600 "$SKIP_STATE"; }
-    echo "[$(ts)] SKIP | host_offline | $(wifi_snr)" >> "$LOG"
+    echo "[$(ts)] SKIP | host_offline (no active en* IPv4 uplink after ${waited}s) | $(wifi_snr)" >> "$LOG"
     exit 0
   fi
 }
 wait_for_host_uplink
+
+maybe_billing_reminder() {
+  (( BILLING_DAY > 2 )) || return 0
+  local now_ym="${CAPSULE_AUDIT_FAKE_YM:-$(date +%Y-%m)}"
+  local now_dom="${CAPSULE_AUDIT_FAKE_DOM:-$(date +%-d)}"
+  if (( now_dom < BILLING_DAY - 2 || now_dom > BILLING_DAY - 1 )); then return 0; fi
+  local state="${LOG_DIR}/capsule-billing-reminder.state"
+  [[ -f "$state" && "$(cat "$state" 2>/dev/null)" == "$now_ym" ]] && return 0
+  local days_left=$(( BILLING_DAY - now_dom ))
+  if send_tg_alert "<b>Reminder: subscription renewal in ${days_left} day(s) (day ${BILLING_DAY})</b>"; then
+    echo "[$(ts)] BILLING_REMINDER | sent (${now_ym})" >> "$LOG"
+    printf '%s\n' "$now_ym" > "$state" && chmod 600 "$state"
+  fi
+}
+maybe_billing_reminder
 
 check_out="$("$CAPSULE_BIN" check 2>&1)"; check_rc=$?
 vet_out="$("$CAPSULE_BIN" vet-ip "$EXPECTED_IP" 2>&1)"; vet_rc=$?
@@ -118,21 +205,74 @@ is_only_refresh_token_expired() {
   [[ "$np" == "27" && "$nf" == "1" ]] && grep -qE '^[[:space:]]*FAIL[[:space:]]+23\..*refreshToken_expired' <<<"$clean"
 }
 
+is_volume_sterile_for_backup() {
+  local clean n
+  clean="$(strip_ansi <<<"$check_out")"
+  for n in 10 16 20 22 25 28; do
+    grep -qE "^[[:space:]]*PASS[[:space:]]+${n}\." <<<"$clean" || return 1
+  done
+  return 0
+}
+
+maybe_auth_expired_reminder() {
+  local state="${LOG_DIR}/capsule-auth-expired-warn.state" now_ep prev_ep=0
+  now_ep="${CAPSULE_AUDIT_FAKE_EPOCH:-$(date +%s)}"
+  [[ -r "$state" ]] && prev_ep="$(tr -dc '0-9' < "$state")"
+  [[ -n "$prev_ep" ]] || prev_ep=0
+  (( now_ep - prev_ep < 259200 )) && return 0
+  if send_tg_alert "<b>AI Capsule: 27/28 OK, awaiting OAuth refresh (#23 refreshToken_expired)</b>
+Run <code>claude auth login</code> + <code>capsule-us open '&lt;url&gt;'</code> during daytime NY hours for 1-click Authorize."; then
+    printf '%s\n' "$now_ep" > "$state" && chmod 600 "$state"
+  fi
+}
+
+first_fail_note=""
 if ! is_only_refresh_token_expired && { [[ $check_rc -ne 0 ]] || ! grep -q "APPROVED" <<<"$vet_out"; }; then
+  first_fail_note="$(strip_ansi <<<"$check_out" | grep -E 'FAIL|KILL SWITCH' | head -n 3 | tr '\n' ' ' || true)"
+  snr_first="$(wifi_snr)"
   sleep "$RETRY_SLEEP_SEC"
   [[ $check_rc -ne 0 ]] && { check_out="$("$CAPSULE_BIN" check 2>&1)"; check_rc=$?; }
   grep -q "APPROVED" <<<"$vet_out" || { vet_out="$("$CAPSULE_BIN" vet-ip "$EXPECTED_IP" 2>&1)"; vet_rc=$?; }
 fi
 
+if grep -q 'behind_stable' <<<"$check_out"; then
+  if ! pgrep -f 'capsule-us stage-next' >/dev/null 2>&1; then
+    nohup "$CAPSULE_BIN" stage-next >> "${LOG_DIR}/stage-next.log" 2>&1 &
+    echo "[$(ts)] UPGRADE | npm stable moved ahead; staging claude-us-workspace:next in background" >> "$LOG"
+  fi
+fi
+
+ttl_note="$(grep -oE 'token_ttl=[0-9]+h' <<<"$check_out" | head -n 1 || true)"
+maybe_token_ttl_warning() {
+  local raw="${ttl_note#token_ttl=}"
+  [[ "$raw" =~ ^([0-9]+)h$ ]] || return 0
+  local hrs="${BASH_REMATCH[1]}"
+  (( hrs < 72 )) || return 0
+  local state="${LOG_DIR}/capsule-token-ttl-warn.state"
+  [[ -f "$state" && "$(cat "$state" 2>/dev/null)" == "$TODAY_YMD" ]] && return 0
+  if send_tg_alert "<b>AI Capsule: 30-day OAuth refreshToken expires in ${hrs}h</b>
+Keep browser session active; after expiry run <code>claude auth login</code> + <code>capsule-us open '&lt;url&gt;'</code>."; then
+    printf '%s\n' "$TODAY_YMD" > "$state" && chmod 600 "$state"
+  fi
+}
+
 if [[ $check_rc -eq 0 ]] && grep -q "APPROVED" <<<"$vet_out"; then
-  echo "[$(ts)] PASS | 28/28 | vet-ip APPROVED" >> "$LOG"
+  [[ -n "$first_fail_note" ]] && echo "[$(ts)] FLAKY | 1st run failed, retry after 60s PASSED | ${first_fail_note} | ${snr_first}" >> "$LOG"
+  echo "[$(ts)] PASS | 28/28 | vet-ip APPROVED${ttl_note:+ | ${ttl_note}}" >> "$LOG"
+  rm -f "${LOG_DIR}/capsule-auth-expired-warn.state"
   mark_done
+  maybe_token_ttl_warning
+  maybe_weekly_backup
+  maybe_weekly_flake_report
   exit 0
 fi
 
 if is_only_refresh_token_expired; then
-  echo "[$(ts)] AUTH_EXPIRED | 27/28 PASS (only #23 30-day refreshToken ceiling reached) | vet-ip APPROVED" >> "$LOG"
+  echo "[$(ts)] AUTH_EXPIRED | 27/28 PASS (only #23 refreshToken_expired) | vet-ip APPROVED" >> "$LOG"
   mark_done
+  maybe_auth_expired_reminder
+  if is_volume_sterile_for_backup; then maybe_weekly_backup; fi
+  maybe_weekly_flake_report
   exit 0
 fi
 
@@ -142,5 +282,7 @@ mark_done
 send_tg_alert "<b>AI Capsule daily audit FAILED</b> (twice, 60s apart)
 <b>Time:</b> $(ts)
 <b>Net:</b> $(wifi_snr)
-<pre>${failed_items}</pre>"
+<pre>${failed_items}</pre>" || true
+if is_volume_sterile_for_backup; then maybe_weekly_backup; fi
+maybe_weekly_flake_report
 exit 1

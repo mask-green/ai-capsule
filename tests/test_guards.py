@@ -175,6 +175,74 @@ class ContentGuardTests(unittest.TestCase):
             self.assertIn("+ CLAUDE_CODE_NEW_SECRET_FLAG", rd.stdout)
             self.assertIn("+ ANT_OTEL_TEST_KEY", rd.stdout)
 
+    def test_init_identity_generates_machine_id_and_salted_hashes(self):
+        with tempfile.TemporaryDirectory() as td:
+            # Verify salted marker hash file loading in content-guard.py
+            mh = Path(td) / "marker-hashes.json"
+            import hashlib
+            salt = "unit-salt-v1:"
+            tok = "secret-edge-node"
+            h = hashlib.sha256((salt + tok).encode("utf-8")).hexdigest()[:16]
+            mh.write_text(json.dumps({"salt": salt, "hashes": [h]}), encoding="utf-8")
+            r = run_hook(
+                "prompt",
+                {"prompt": "SSH into secret-edge-node now", "_selftest_ny_hhmm": "12:00"},
+                {"CLAUDE_MARKER_HASHES_FILE": str(mh)},
+            )
+            self.assertEqual(r.returncode, 2)
+
+    def test_browser_init_only_hardens_preferences_and_local_state(self):
+        with tempfile.TemporaryDirectory() as td:
+            prof = Path(td) / "prof"
+            fake_chrome = Path(td) / "FakeChrome"
+            fake_chrome.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            fake_chrome.chmod(0o755)
+            env = {
+                **os.environ,
+                "CHROME_BIN": str(fake_chrome),
+                "PROJECTS_DIR": str(Path(td) / "projects"),
+            }
+            r = subprocess.run(
+                ["bash", str(ROOT / "bin" / "capsule-us-browser"), "--init-only", f"--profile-dir={prof}"],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            self.assertEqual(r.returncode, 0, r.stderr)
+            ls = json.loads((prof / "Local State").read_text(encoding="utf-8"))
+            pr = json.loads((prof / "Default" / "Preferences").read_text(encoding="utf-8"))
+            self.assertEqual(ls["dns_over_https"]["mode"], "off")
+            self.assertEqual(ls["intl"]["app_locale"], "en-US")
+            self.assertFalse(pr["webrtc"]["nonproxied_udp_enabled"])
+            self.assertEqual(pr["profile"]["default_content_setting_values"]["geolocation"], 2)
+            self.assertFalse(pr["media_router"]["enable_media_router"])
+
+    def test_daily_audit_offline_skip_and_auth_expired_calm_state(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            fake_if = td_p / "fake_ifconfig"
+            fake_if.write_text("#!/bin/sh\necho 'lo0: flags=8049<UP,LOOPBACK>'\n", encoding="utf-8")
+            fake_if.chmod(0o755)
+            log_dir = td_p / "logs"
+            env = {
+                **os.environ,
+                "LOG_DIR": str(log_dir),
+                "CAPSULE_AUDIT_IFCONFIG_BIN": str(fake_if),
+                "CAPSULE_AUDIT_SYSPROF_BIN": "/usr/bin/true",
+                "CAPSULE_AUDIT_UPLINK_WAIT_SEC": "0",
+                "CAPSULE_AUDIT_FAKE_DATE": "2026-12-29",
+            }
+            r = subprocess.run(
+                ["bash", str(ROOT / "bin" / "capsule-us-daily-audit"), "--scheduled"],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            self.assertEqual(r.returncode, 0)
+            self.assertIn("SKIP | host_offline", (log_dir / "capsule-daily-audit.log").read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()

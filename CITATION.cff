@@ -1,0 +1,20 @@
+cff-version: 1.2.0
+title: "AI Capsule: 7-Layer Zero-Trust Container Sandbox & 28/28 Hygiene Suite for macOS"
+message: "If you reference AI Capsule or its empirical CLI/network findings, please cite it using the metadata below."
+type: software
+authors:
+  - name: "Mask Green Lab"
+    website: "https://github.com/mask-green"
+repository-code: "https://github.com/mask-green/ai-capsule"
+url: "https://github.com/mask-green/ai-capsule"
+license: MIT
+version: 1.4.8
+date-released: "2026-12-29"
+keywords:
+  - zero-trust
+  - sandbox
+  - macos
+  - nftables
+  - tproxy
+  - claude-code
+  - devsecops
