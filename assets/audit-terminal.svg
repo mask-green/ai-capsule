@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 430" width="980" height="430" role="img" aria-label="capsule-us check 28/28 terminal audit output">
+  <rect width="980" height="430" rx="14" fill="#0B0F17" stroke="#1E293B" stroke-width="2"/>
+  <rect x="1" y="1" width="978" height="38" rx="13" fill="#111827"/>
+  <line x1="0" y1="39" x2="980" y2="39" stroke="#1E293B" stroke-width="1"/>
+  <circle cx="22" cy="20" r="6" fill="#EF4444"/>
+  <circle cx="42" cy="20" r="6" fill="#F59E0B"/>
+  <circle cx="62" cy="20" r="6" fill="#10B981"/>
+  <text x="490" y="24" text-anchor="middle" fill="#94A3B8" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="12.5">zsh — ./bin/capsule-us check</text>
+
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="13">
+    <text x="24" y="68" fill="#F8FAFC" font-weight="700">=== AI Capsule 28/28 Security, Network &amp; Workspace Hygiene Audit ===</text>
+
+    <text x="36" y="96" fill="#10B981" font-weight="700">PASS</text><text x="88" y="96" fill="#CBD5E1">01. Internal Docker network &amp; container health: internal=true, gw=healthy, ws=healthy, tproxy=healthy</text>
+    <text x="36" y="118" fill="#10B981" font-weight="700">PASS</text><text x="88" y="118" fill="#CBD5E1">02. Dual nftables Kill Switch (IPv4 + IPv6): gw(v4+v6)=drop, tproxy(v4+v6)=drop</text>
+    <text x="36" y="140" fill="#10B981" font-weight="700">PASS</text><text x="88" y="140" fill="#CBD5E1">03. Workspace native TPROXY IPv4 (zero *_PROXY): 198.51.100.42 (US, Dedicated Residential ISP)</text>
+    <text x="36" y="162" fill="#10B981" font-weight="700">PASS</text><text x="88" y="162" fill="#CBD5E1">05. Workspace DNS Resolver Geo (edns.ip-api): United States - Cloudflare, Inc.</text>
+    <text x="36" y="184" fill="#10B981" font-weight="700">PASS</text><text x="88" y="184" fill="#CBD5E1">10. Workspace sterility, env &amp; dev toolchain: uid=501, telemetry=natural_default, claude(2.1.352)</text>
+    <text x="36" y="206" fill="#10B981" font-weight="700">PASS</text><text x="88" y="206" fill="#CBD5E1">11. Airlock workspace git &amp; config hygiene: 0 Cyrillic, 0 host markers, 0 unapproved .git</text>
+    <text x="36" y="228" fill="#10B981" font-weight="700">PASS</text><text x="88" y="228" fill="#CBD5E1">12. Non-interactive sdk-cli guard (claude -p): claude -p blocked (exit=2), interactive=2.1.352</text>
+    <text x="36" y="250" fill="#10B981" font-weight="700">PASS</text><text x="88" y="250" fill="#CBD5E1">15. Domain blackhole &amp; DNS sinkhole: ya.ru + tut.by + ip.net.coffee -&gt; 127.0.0.1 &amp; HTTP 000</text>
+    <text x="36" y="272" fill="#10B981" font-weight="700">PASS</text><text x="88" y="272" fill="#CBD5E1">18. TCP MSS clamping (tproxy + gateway): syn maxseg=1360 active on both tproxy &amp; gateway</text>
+    <text x="36" y="294" fill="#10B981" font-weight="700">PASS</text><text x="88" y="294" fill="#CBD5E1">21. Browser profile DoH, WebRTC &amp; Geo: DoH=off, locale=en-US, WebRTC_UDP=off, geo=blocked</text>
+    <text x="36" y="316" fill="#10B981" font-weight="700">PASS</text><text x="88" y="316" fill="#CBD5E1">23. OAuth integrity &amp; zero OTel/remote overrides: sub=pro, token_ttl=612h, zero forbidden overrides</text>
+    <text x="36" y="338" fill="#10B981" font-weight="700">PASS</text><text x="88" y="338" fill="#CBD5E1">25. MCP &amp; plugin minimalism guard (GH #112369): mcpServers=0, enabledPlugins=0, helpers=unset</text>
+    <text x="36" y="360" fill="#10B981" font-weight="700">PASS</text><text x="88" y="360" fill="#CBD5E1">28. Content-flow sterility &amp; guard hooks: feedback_drafts=off, guard_selftest=9/9</text>
+
+    <rect x="24" y="380" width="932" height="32" rx="6" fill="#064E3B" fill-opacity="0.45" stroke="#10B981" stroke-opacity="0.7"/>
+    <text x="38" y="401" fill="#6EE7B7" font-weight="700">ALL CHECKS PASSED (28/28) — AI Capsule, Relay &amp; macOS Host Are 100% Hardened.</text>
+  </g>
+</svg>

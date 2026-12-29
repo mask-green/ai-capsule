@@ -1,0 +1,13 @@
+# Sub-second overlay rebuild for guard/hook updates without re-fetching apt/npm layers:
+# docker build -f workspace/Dockerfile.patch -t claude-us-workspace:local workspace
+FROM claude-us-workspace:local
+
+USER 0:0
+COPY content-guard.py /etc/devbox/content-guard.py
+COPY entrypoint.sh /usr/local/bin/workspace-entrypoint.sh
+COPY open-url-hint /usr/local/bin/open-url-hint
+COPY claude-cli-guard /usr/local/bin/claude
+RUN chmod 0755 /etc/devbox/content-guard.py /usr/local/bin/workspace-entrypoint.sh /usr/local/bin/open-url-hint /usr/local/bin/claude \
+    && /usr/local/bin/claude --version
+
+USER 501:501

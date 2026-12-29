@@ -1,0 +1,149 @@
+name: claude-us-capsule
+
+networks:
+  claude_us_internal:
+    name: claude_us_internal
+    internal: true
+    driver: bridge
+    enable_ipv6: false
+    ipam:
+      config:
+        - subnet: 172.30.50.0/24
+          gateway: 172.30.50.1
+  claude_us_egress:
+    name: claude_us_egress
+    internal: false
+    driver: bridge
+    enable_ipv6: false
+    ipam:
+      config:
+        - subnet: 172.30.51.0/24
+          gateway: 172.30.51.1
+
+volumes:
+  claude_us_home:
+    name: claude_us_home
+
+services:
+  gateway:
+    image: claude-us-gateway:local
+    container_name: claude-us-gateway
+    build:
+      context: ./containers/gateway
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /run
+      - /tmp
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_ADMIN
+      - NET_BIND_SERVICE
+    security_opt:
+      - no-new-privileges:true
+    sysctls:
+      - net.ipv6.conf.all.disable_ipv6=1
+      - net.ipv6.conf.default.disable_ipv6=1
+    ports:
+      - "127.0.0.1:${BROWSER_SOCKS_PORT:-18085}:18085/tcp"
+    volumes:
+      - ./containers/gateway/xray.json:/etc/xray/xray.json:ro
+      - ./containers/gateway/nftables.conf:/etc/nftables.conf:ro
+    networks:
+      claude_us_internal:
+        ipv4_address: 172.30.50.2
+      claude_us_egress:
+        ipv4_address: 172.30.51.2
+    mem_limit: 256m
+    cpus: 1.0
+    pids_limit: 256
+    healthcheck:
+      test: ["CMD-SHELL", "pidof xray >/dev/null && nft list chain ip claude_us_gw output | grep -q 'policy drop'"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+      start_period: 3s
+
+  workspace:
+    image: claude-us-workspace:local
+    container_name: claude-us-workspace
+    hostname: ${CAPSULE_HOSTNAME:-va-devbox}
+    mac_address: "${CAPSULE_MAC_ADDRESS:-02:42:ac:1e:32:0a}"
+    build:
+      context: ./containers/workspace
+    user: "501:501"
+    working_dir: /workspace
+    stdin_open: true
+    tty: true
+    restart: unless-stopped
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    sysctls:
+      - net.ipv6.conf.all.disable_ipv6=1
+      - net.ipv6.conf.default.disable_ipv6=1
+    dns:
+      - 172.30.50.2
+    dns_opt:
+      - ndots:0
+    environment:
+      TZ: ${CAPSULE_TZ:-America/New_York}
+      LANG: ${CAPSULE_LANG:-en_US.UTF-8}
+      LC_ALL: ${CAPSULE_LANG:-en_US.UTF-8}
+      HOME: /home/dev
+      USER: dev
+      SHELL: /bin/bash
+      BROWSER: /usr/local/bin/open-url-hint
+      DEVBOX_GIT_NAME: "${DEVBOX_GIT_NAME:-Alex Mercer}"
+      DEVBOX_GIT_EMAIL: "${DEVBOX_GIT_EMAIL:-alex.mercer.dev@proton.me}"
+    volumes:
+      - claude_us_home:/home/dev
+      - ${PROJECTS_DIR:-./projects}:/workspace/projects
+      - ./containers/workspace/machine-id:/etc/machine-id:ro
+      - ./containers/workspace/machine-id:/var/lib/dbus/machine-id:ro
+    networks:
+      claude_us_internal:
+        ipv4_address: 172.30.50.10
+    mem_limit: 4g
+    cpus: 4.0
+    pids_limit: 1024
+    healthcheck:
+      test: ["CMD-SHELL", "ip route show default | grep -q '^default via 172.30.50.2 ' && test ! -L /home/dev/.claude/projects/-workspace/memory && test ! -e /workspace/memory"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+      start_period: 3s
+
+  tproxy:
+    image: claude-us-tproxy:local
+    container_name: claude-us-tproxy
+    build:
+      context: ./containers/tproxy
+    network_mode: "service:workspace"
+    depends_on:
+      gateway:
+        condition: service_healthy
+      workspace:
+        condition: service_started
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /run
+      - /tmp
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_ADMIN
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 256m
+    cpus: 0.5
+    pids_limit: 128
+    healthcheck:
+      test: ["CMD-SHELL", "pidof xray >/dev/null && nft list chain ip claude_us_app output | grep -q 'policy drop'"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+      start_period: 3s

@@ -1,0 +1,8 @@
+[Unit]
+Description=AI Capsule Relay Egress IP-Pin Watchdog
+After=docker.service network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=-/etc/capsule-watch.env
+ExecStart=/opt/capsule-relay/ip-pin-watchdog.sh

@@ -1,0 +1,146 @@
+#!/usr/bin/env bash
+# Daily read-only technical audit of the AI Capsule (0 LLM tokens).
+# Runs: capsule-us check + capsule-us vet-ip. Alerts Telegram ONLY on confirmed failure.
+set -uo pipefail
+
+export PATH="$HOME/.local/bin:/usr/local/bin:/opt/homebrew/bin:/Applications/Docker.app/Contents/Resources/bin:/usr/sbin:/usr/bin:/bin"
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+DEFAULT_CAPSULE_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+
+if [[ -f "${CAPSULE_CONFIG_FILE:-$HOME/.config/ai-capsule/config.env}" ]]; then
+  # shellcheck disable=SC1090
+  set -a; source "${CAPSULE_CONFIG_FILE:-$HOME/.config/ai-capsule/config.env}"; set +a
+elif [[ -f "${DEFAULT_CAPSULE_DIR}/.env" ]]; then
+  # shellcheck disable=SC1091
+  set -a; source "${DEFAULT_CAPSULE_DIR}/.env"; set +a
+fi
+
+CAPSULE_DIR="${CAPSULE_DIR:-$DEFAULT_CAPSULE_DIR}"
+LOG_DIR="${LOG_DIR:-${CAPSULE_DIR}/logs}"
+LOG="${LOG_DIR}/capsule-daily-audit.log"
+BACKUP_ROOT="${BACKUP_ROOT:-${CAPSULE_DIR}/backups}"
+EXPECTED_IP="${EXPECTED_IP:-198.51.100.42}"
+RELAY_ENTRY_IP="${RELAY_ENTRY_IP:-}"
+CAPSULE_BIN="${CAPSULE_AUDIT_BIN:-${SCRIPT_DIR}/capsule-us}"
+CAPSULE_TG_ENV_FILE="${CAPSULE_TG_ENV_FILE:-$HOME/.config/ai-capsule/telegram.env}"
+RETRY_SLEEP_SEC="${CAPSULE_AUDIT_RETRY_SLEEP_SEC:-60}"
+BILLING_DAY="${CAPSULE_BILLING_DAY:-0}"
+
+SCHEDULED_RUN=0
+for _a in "$@"; do [[ "$_a" == "--scheduled" ]] && SCHEDULED_RUN=1; done
+TODAY_YMD="${CAPSULE_AUDIT_FAKE_DATE:-$(date +%Y-%m-%d)}"
+
+mkdir -p "$LOG_DIR" && chmod 700 "$LOG_DIR"
+DONE_STATE="${LOG_DIR}/capsule-daily-audit.done-date"
+SKIP_STATE="${LOG_DIR}/capsule-daily-audit.skip-date"
+if [[ "$SCHEDULED_RUN" -eq 1 && -f "$DONE_STATE" && "$(cat "$DONE_STATE" 2>/dev/null)" == "$TODAY_YMD" ]]; then
+  exit 0
+fi
+mark_done() { printf '%s\n' "$TODAY_YMD" > "$DONE_STATE" && chmod 600 "$DONE_STATE"; }
+touch "$LOG" && chmod 600 "$LOG"
+
+ts() { date "+%Y-%m-%d %H:%M:%S %Z"; }
+
+send_tg_alert() {
+  local msg="$1"
+  [[ -r "$CAPSULE_TG_ENV_FILE" ]] || return 0
+  # shellcheck disable=SC1090
+  source "$CAPSULE_TG_ENV_FILE"
+  [[ -n "${TG_TOKEN:-}" && -n "${TG_CHAT_ID:-}" ]] || return 0
+  printf '%s' "$msg" | curl --config /dev/fd/3 -fsS --max-time 15 -X POST \
+    -d "chat_id=${TG_CHAT_ID}" -d "parse_mode=HTML" --data-urlencode text@- >/dev/null 2>&1 \
+    3< <(printf 'url = "https://api.telegram.org/bot%s/sendMessage"\n' "$TG_TOKEN") || true
+}
+
+wifi_snr() {
+  local wifi_part route_part="relay=n/a"
+  wifi_part="$(/usr/sbin/system_profiler SPAirPortDataType 2>/dev/null | awk '
+    /Current Network Information:/ {cur=1}
+    cur && /Signal \/ Noise:/ {gsub(/^ +/,""); sn=$0}
+    cur && /Transmit Rate:/ {gsub(/^ +/,""); tr=$0}
+    cur && /Channel:/ && !ch {gsub(/^ +/,""); ch=$0}
+    END {
+      if (match(sn, /-?[0-9]+ dBm \/ -?[0-9]+ dBm/)) {
+        v=substr(sn, RSTART, RLENGTH); split(v, b, / dBm \/ | dBm/);
+        printf "wifi: %s, SNR=%d dB, %s, %s", v, b[1]-b[2], tr, ch
+      } else { printf "wifi: n/a" }
+    }')"
+  if [[ -n "$RELAY_ENTRY_IP" ]]; then
+    local r_if
+    r_if="$(/sbin/route -n get "$RELAY_ENTRY_IP" 2>/dev/null | awk '/interface:/ {print $2; exit}' || true)"
+    [[ -n "$r_if" ]] && route_part="relay=${r_if}"
+  fi
+  printf '%s | %s' "$wifi_part" "$route_part"
+}
+
+has_physical_ipv4_uplink() {
+  /sbin/ifconfig 2>/dev/null | awk '
+    /^[a-z0-9]+:/ {
+      if (iface ~ /^en[0-9]+$/ && active && has_v4) { found=1; exit 0 }
+      iface=$1; sub(/:$/, "", iface); active=0; has_v4=0
+    }
+    iface ~ /^en[0-9]+$/ && /^[[:space:]]+status: active$/ { active=1 }
+    iface ~ /^en[0-9]+$/ && /^[[:space:]]+inet [0-9]+\./ && $2 !~ /^127\./ && $2 !~ /^169\.254\./ { has_v4=1 }
+    END { if (iface ~ /^en[0-9]+$/ && active && has_v4) found=1; exit(found ? 0 : 1) }
+  '
+}
+
+wait_for_host_uplink() {
+  local waited=0 max_wait=45
+  while ! has_physical_ipv4_uplink; do
+    (( waited >= max_wait )) && break
+    sleep 5; waited=$((waited + 5))
+  done
+  if ! has_physical_ipv4_uplink; then
+    if [[ "$SCHEDULED_RUN" -eq 1 && -f "$SKIP_STATE" && "$(cat "$SKIP_STATE" 2>/dev/null)" == "$TODAY_YMD" ]]; then
+      exit 0
+    fi
+    [[ "$SCHEDULED_RUN" -eq 1 ]] && { printf '%s\n' "$TODAY_YMD" > "$SKIP_STATE"; chmod 600 "$SKIP_STATE"; }
+    echo "[$(ts)] SKIP | host_offline | $(wifi_snr)" >> "$LOG"
+    exit 0
+  fi
+}
+wait_for_host_uplink
+
+check_out="$("$CAPSULE_BIN" check 2>&1)"; check_rc=$?
+vet_out="$("$CAPSULE_BIN" vet-ip "$EXPECTED_IP" 2>&1)"; vet_rc=$?
+
+strip_ansi() { sed $'s/\033\\[[0-9;]*m//g' | tr -d '\r'; }
+
+is_only_refresh_token_expired() {
+  [[ $check_rc -ne 0 ]] || return 1
+  grep -q "APPROVED" <<<"$vet_out" || return 1
+  local clean np nf
+  clean="$(strip_ansi <<<"$check_out")"
+  np="$(grep -cE '^[[:space:]]*PASS[[:space:]]+[0-9][0-9]\.' <<<"$clean" || true)"
+  nf="$(grep -cE '^[[:space:]]*FAIL[[:space:]]+[0-9][0-9]\.' <<<"$clean" || true)"
+  [[ "$np" == "27" && "$nf" == "1" ]] && grep -qE '^[[:space:]]*FAIL[[:space:]]+23\..*refreshToken_expired' <<<"$clean"
+}
+
+if ! is_only_refresh_token_expired && { [[ $check_rc -ne 0 ]] || ! grep -q "APPROVED" <<<"$vet_out"; }; then
+  sleep "$RETRY_SLEEP_SEC"
+  [[ $check_rc -ne 0 ]] && { check_out="$("$CAPSULE_BIN" check 2>&1)"; check_rc=$?; }
+  grep -q "APPROVED" <<<"$vet_out" || { vet_out="$("$CAPSULE_BIN" vet-ip "$EXPECTED_IP" 2>&1)"; vet_rc=$?; }
+fi
+
+if [[ $check_rc -eq 0 ]] && grep -q "APPROVED" <<<"$vet_out"; then
+  echo "[$(ts)] PASS | 28/28 | vet-ip APPROVED" >> "$LOG"
+  mark_done
+  exit 0
+fi
+
+if is_only_refresh_token_expired; then
+  echo "[$(ts)] AUTH_EXPIRED | 27/28 PASS (only #23 30-day refreshToken ceiling reached) | vet-ip APPROVED" >> "$LOG"
+  mark_done
+  exit 0
+fi
+
+failed_items="$(strip_ansi <<<"$check_out" | grep -E 'FAIL|KILL SWITCH' | head -n 6 || true)"
+echo "[$(ts)] FAIL | check_rc=${check_rc} vet_rc=${vet_rc} | $(wifi_snr)" >> "$LOG"
+mark_done
+send_tg_alert "<b>AI Capsule daily audit FAILED</b> (twice, 60s apart)
+<b>Time:</b> $(ts)
+<b>Net:</b> $(wifi_snr)
+<pre>${failed_items}</pre>"
+exit 1

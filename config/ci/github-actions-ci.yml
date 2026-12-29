@@ -1,0 +1,65 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  lint-and-test:
+    name: Static Checks & Guard Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Validate Bash syntax
+        run: |
+          bash -n bin/capsule-us
+          bash -n bin/capsule-us-browser
+          bash -n bin/capsule-us-daily-audit
+          bash -n containers/workspace/claude-cli-guard
+          bash -n containers/workspace/entrypoint.sh
+          bash -n containers/workspace/open-url-hint
+          bash -n relay/ip-pin-watchdog.sh
+          bash -n tests/e2e_and_killswitch.sh
+          sh -n containers/gateway/entrypoint.sh
+          sh -n containers/tproxy/entrypoint.sh
+
+      - name: Compile Python modules
+        run: |
+          python3 -m py_compile \
+            containers/workspace/content-guard.py \
+            scripts/generate_gateway_config.py \
+            scripts/init_identity.py \
+            scripts/diff_cli_flags.py \
+            tests/test_guards.py
+
+      - name: Verify pure-ASCII / English-only repository policy
+        run: |
+          python3 - << 'PY'
+          import pathlib, sys
+          bad = []
+          for p in pathlib.Path(".").rglob("*"):
+              if ".git" in p.parts or "__pycache__" in p.parts or p.suffix == ".pyc" or not p.is_file():
+                  continue
+              txt = p.read_text(encoding="utf-8")
+              if any(0x0400 <= ord(ch) <= 0x04FF for ch in txt):
+                  bad.append(str(p))
+          if bad:
+              print("Non-English (Cyrillic) characters detected in:", bad, file=sys.stderr)
+              sys.exit(1)
+          print("Pure-English repository check PASSED.")
+          PY
+
+      - name: Run unit test suite
+        run: python3 -m unittest discover -s tests -v

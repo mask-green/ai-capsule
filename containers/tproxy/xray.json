@@ -1,0 +1,90 @@
+{
+  "log": {
+    "loglevel": "warning"
+  },
+  "inbounds": [
+    {
+      "tag": "app-transparent-tcp",
+      "listen": "0.0.0.0",
+      "port": 12345,
+      "protocol": "tunnel",
+      "settings": {
+        "allowedNetwork": "tcp",
+        "followRedirect": true
+      },
+      "sniffing": {
+        "enabled": true,
+        "destOverride": [
+          "http",
+          "tls"
+        ],
+        "routeOnly": true
+      },
+      "streamSettings": {
+        "sockopt": {
+          "tproxy": "tproxy"
+        }
+      }
+    }
+  ],
+  "outbounds": [
+    {
+      "tag": "deny",
+      "protocol": "blackhole",
+      "settings": {}
+    },
+    {
+      "tag": "gateway-socks",
+      "protocol": "socks",
+      "settings": {
+        "servers": [
+          {
+            "address": "172.30.50.2",
+            "port": 1080
+          }
+        ]
+      },
+      "streamSettings": {
+        "sockopt": {
+          "mark": 255,
+          "domainStrategy": "UseIPv4",
+          "tcpKeepAliveIdle": 30,
+          "tcpKeepAliveInterval": 15
+        }
+      }
+    }
+  ],
+  "routing": {
+    "domainStrategy": "AsIs",
+    "rules": [
+      {
+        "type": "field",
+        "ip": [
+          "127.0.0.0/8",
+          "172.30.50.0/24",
+          "224.0.0.0/4",
+          "::/0"
+        ],
+        "outboundTag": "deny"
+      },
+      {
+        "type": "field",
+        "network": "udp",
+        "outboundTag": "deny"
+      },
+      {
+        "type": "field",
+        "inboundTag": [
+          "app-transparent-tcp"
+        ],
+        "network": "tcp",
+        "outboundTag": "gateway-socks"
+      },
+      {
+        "type": "field",
+        "network": "tcp,udp",
+        "outboundTag": "deny"
+      }
+    ]
+  }
+}

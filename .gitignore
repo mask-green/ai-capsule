@@ -1,0 +1,28 @@
+# Secrets & runtime configs (NEVER commit)
+.env
+.env.*
+!.env.example
+.relay-client.json
+.transit.json
+config/.relay-client.json
+config/.transit.json
+containers/gateway/xray.json
+containers/gateway/nftables.conf
+containers/workspace/machine-id
+containers/workspace/marker-hashes.json
+.backup-age.pub
+.vm-mem-kb
+
+# Browser profile, projects, backups & logs
+browser-profile/
+projects/
+backups/
+logs/
+.m/
+
+# OS & Python artifacts
+.DS_Store
+._*
+__pycache__/
+*.py[cod]
+.pytest_cache/

@@ -1,0 +1,159 @@
+{
+  "log": {
+    "loglevel": "warning"
+  },
+  "dns": {
+    "tag": "us-tunnel-dns",
+    "queryStrategy": "UseIPv4",
+    "disableFallback": false,
+    "hosts": {
+      "domain:ru": "127.0.0.1",
+      "domain:su": "127.0.0.1",
+      "domain:xn--p1ai": "127.0.0.1",
+      "domain:by": "127.0.0.1",
+      "domain:ip.net.coffee": "127.0.0.1",
+      "domain:ip138.com": "127.0.0.1",
+      "domain:ip.cn": "127.0.0.1"
+    },
+    "servers": [
+      {
+        "address": "localhost",
+        "domains": [
+          "full:isp-upstream.example.net"
+        ]
+      },
+      "tcp://1.1.1.1:53",
+      "tcp://1.0.0.1:53"
+    ]
+  },
+  "inbounds": [
+    {
+      "tag": "vless-reality-in",
+      "listen": "0.0.0.0",
+      "port": 8443,
+      "protocol": "vless",
+      "settings": {
+        "clients": [
+          {
+            "id": "00000000-0000-4000-8000-000000000001",
+            "flow": "xtls-rprx-vision"
+          }
+        ],
+        "decryption": "none"
+      },
+      "sniffing": {
+        "enabled": true,
+        "destOverride": ["http", "tls"],
+        "routeOnly": true
+      },
+      "streamSettings": {
+        "network": "raw",
+        "security": "reality",
+        "realitySettings": {
+          "show": false,
+          "dest": "www.microsoft.com:443",
+          "xver": 0,
+          "serverNames": ["www.microsoft.com"],
+          "privateKey": "REPLACE_WITH_VLESS_REALITY_PRIVATE_KEY",
+          "shortIds": ["0123456789abcdef"]
+        }
+      }
+    },
+    {
+      "tag": "local-watchdog-socks",
+      "listen": "127.0.0.1",
+      "port": 18086,
+      "protocol": "socks",
+      "settings": {
+        "auth": "noauth",
+        "udp": false
+      },
+      "sniffing": {
+        "enabled": true,
+        "destOverride": ["http", "tls"],
+        "routeOnly": true
+      }
+    }
+  ],
+  "outbounds": [
+    {
+      "tag": "dedicated-isp-exit",
+      "protocol": "socks",
+      "settings": {
+        "servers": [
+          {
+            "address": "isp-upstream.example.net",
+            "port": 10001,
+            "users": [
+              {
+                "user": "REPLACE_ISP_USER",
+                "pass": "REPLACE_ISP_PASSWORD"
+              }
+            ]
+          }
+        ]
+      },
+      "streamSettings": {
+        "sockopt": {
+          "targetStrategy": "UseIPv4",
+          "tcpKeepAliveIdle": 30,
+          "tcpKeepAliveInterval": 15
+        }
+      }
+    },
+    {
+      "tag": "deny",
+      "protocol": "blackhole",
+      "settings": {}
+    }
+  ],
+  "routing": {
+    "domainStrategy": "IPOnDemand",
+    "rules": [
+      {
+        "type": "field",
+        "inboundTag": ["us-tunnel-dns"],
+        "outboundTag": "dedicated-isp-exit"
+      },
+      {
+        "type": "field",
+        "ip": [
+          "0.0.0.0/8",
+          "127.0.0.0/8",
+          "10.0.0.0/8",
+          "172.16.0.0/12",
+          "192.168.0.0/16",
+          "100.64.0.0/10",
+          "169.254.0.0/16",
+          "224.0.0.0/4",
+          "::/0"
+        ],
+        "outboundTag": "deny"
+      },
+      {
+        "type": "field",
+        "domain": [
+          "domain:ru",
+          "domain:su",
+          "domain:xn--p1ai",
+          "domain:by",
+          "domain:ip.net.coffee",
+          "domain:ip138.com",
+          "domain:ip.cn"
+        ],
+        "outboundTag": "deny"
+      },
+      {
+        "type": "field",
+        "inboundTag": ["vless-reality-in", "local-watchdog-socks"],
+        "network": "tcp",
+        "outboundTag": "dedicated-isp-exit"
+      },
+      {
+        "type": "field",
+        "network": "tcp,udp",
+        "outboundTag": "deny"
+      }
+    ]
+  }
+}

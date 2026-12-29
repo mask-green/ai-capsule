@@ -1,0 +1,9 @@
+browser-profile
+backups
+logs
+.git
+.env
+.relay-client.json
+.transit.json
+tests
+docs

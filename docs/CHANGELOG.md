@@ -1,0 +1,45 @@
+# Changelog
+
+All notable architectural and hardening milestones of **AI Capsule** are documented in this file.
+
+## [v1.4.8] — 2026-12-28
+### Added
+- **Host Native Desktop Guard (`#13`):** Pre-flight and audit detection for native macOS `Claude.app` (`com.anthropic.claudefordesktop` / Umber Finch device-check module) across `/Applications`, `~/Applications`, `Library`, and running processes.
+- **5-Slot Daytime Catch-Up Scheduler:** `config/launchd/local.capsule.daily-audit.plist.example` and `capsule-us-daily-audit --scheduled` deduplicate daily runs via `.done-date` / `.skip-date` state files so sleeping laptops still complete one audit upon waking.
+- **Calm `AUTH_EXPIRED` Lifecycle (`#23`):** Distinguishes normal 30-day `refreshTokenExpiresAt` expiration (`27/28 PASS`) from infrastructure failures, preserving encrypted weekly backups when the home volume is sterile.
+
+## [v1.4.6] — 2026-12-23
+### Added
+- **Claude Code `2.1.352–2.1.357` Symbol-Table Guards:** Blocked `CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_PERSONAL_HOOKS_OFF`, `ANTHROPIC_UNIX_SOCKET`, `CLAUDE_CODE_USE_GATEWAY_AUTH`, `CLAUDE_CODE_OVERRIDE_DATE`, and `CLAUDE_CODE_RUNNER_*` by variable existence (`${!var+x}`).
+- **Settings & Sandbox Hardening (`#11`, `#25`):** Blocked `pluginRedirects`, `sandbox.network.allowLocalPorts`, `runSessionStartHooksOfNewPlugins`, and `allowModsToWriteUserSettings`.
+- **Offline Staged Upgrade Suite:** Expanded `stage-next` `--network none` verification to `26/26` negative wrapper assertions plus automated Bun symbol-table flag diffing (`scripts/diff_cli_flags.py`).
+
+## [v1.4.3] — 2026-12-18
+### Added
+- **Nested Headless & Self-Tamper Protection (`content-guard.py`):** Blocked `claude-real -p`, `CLAUDE_ALLOW_*_ONCE`, and `Write`/`Edit`/`Bash` modifications to `/home/dev/.claude/hooks/*` and user-level `settings*.json`.
+- **Per-Prompt Daytime Window Guard:** Enforced `08:30–22:00 America/New_York` on `UserPromptSubmit` with `#night-ok` single-prompt override and live `9/9` `guard_selftest` inside `#28`.
+- **Host Tunnel Loop Guard:** Hard-stops `preflight_check` if `RELAY_ENTRY_IP` routes through a `utun*` virtual interface on macOS.
+
+## [v1.4.1] — 2026-12-17
+### Added
+- **Structural Image Metadata Attachment Parser:** Inspects `PNG` (`tEXt`/`zTXt`/`iTXt`/`eXIf`), `JPEG` (`APP1`/`COM`), and `WebP` (`EXIF`/`XMP `) metadata chunks in `UserPromptSubmit` `attachments` without scanning compressed pixel data.
+- **Salted SHA-256 Infrastructure Token Hashing:** Eliminated plaintext infrastructure markers inside `/home/dev` via one-way salted 16-hex SHA-256 prefixes (`scripts/init_identity.py --markers`).
+- **OAuth Logout/Reset Shield:** Prevents accidental `claude auth logout` / `login` while a valid `refreshToken` is active.
+
+## [v1.3.6] — 2026-12-09
+### Added
+- **Zero-Mutation `SendFeedback` Lock:** Enforced `"feedbackDrafts": "off"` in `settings.json` + `PreToolUse` `SendFeedback` denial + `/feedback` & `/bug` prompt blocks, plus `age`-encrypted `/tmp` scratchpad archiving on `recreate`.
+- **Single-Instance & Working-Hours CLI Guards:** Prevented concurrent interactive `claude-real` sessions and accidental night launches.
+
+## [v1.3.0] — 2026-12-03
+### Added
+- **Content-Flow Audit (`#28`) & `age` Keychain Backups:** Added `\u04xx` escape scanning, `content-guard.py` hooks, and streaming `age` backups backed by macOS Keychain (`capsule-backup-age`).
+- **Release-Channel Parity (`#26`) & Session-Safe `recreate`:** Added `show_active_session` protection (`exit 3` when live) and `npm stable` parity tracking.
+
+## [v1.1.0] — 2026-11-27
+### Added
+- **Existence-Checked Telemetry Guards & 4-DB `vet-ip`:** Transitioned `claude-cli-guard` to `${!env_var+x}` checks, added `ipquery.io` + `proxycheck.io` + `ip-api.com` + `scamalytics.com` (`>= 3/4` consensus), `TCP MSS = 1360` clamping (`#18`), `DoH=off` browser lock (`#21`), iCloud Private Relay guard (`#24`), and MCP/plugin minimalism (`#25`).
+
+## [v1.0.0] — 2026-11-14
+### Added
+- Initial 3-container architecture (`gateway`, `workspace`, `tproxy`), dual `nftables` IPv4/IPv6 `policy drop` kill switches, tunnel-routed TCP DNS (`us-tunnel-dns`), sterile isolated Chrome launcher (`SingletonSocket` 2-phase cold start), Zero-Trust Airlock scanner, and 60s server-side `ip-pin-watchdog.sh`.

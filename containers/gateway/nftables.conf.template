@@ -1,0 +1,52 @@
+#!/usr/sbin/nft -f
+
+table ip claude_us_gw {
+  chain prerouting {
+    type filter hook prerouting priority mangle; policy drop;
+    iifname "lo" accept
+    ip saddr 172.30.50.0/24 ip daddr 172.30.50.2 tcp dport { 53, 1080, 18085 } accept
+    ip saddr 172.30.50.0/24 ip daddr 172.30.50.2 udp dport 53 accept
+    ip daddr { 172.30.50.2, 172.30.51.2 } tcp dport 18085 accept
+    ct state established,related accept
+    counter drop
+  }
+
+  chain input {
+    type filter hook input priority filter; policy drop;
+    iifname "lo" accept
+    ct state established,related accept
+    ip saddr 172.30.50.0/24 ip daddr 172.30.50.2 tcp dport { 53, 1080, 18085 } counter accept
+    ip saddr 172.30.50.0/24 ip daddr 172.30.50.2 udp dport 53 accept
+    ip daddr { 172.30.50.2, 172.30.51.2 } tcp dport 18085 counter accept
+    counter drop
+  }
+
+  chain forward {
+    type filter hook forward priority filter; policy drop;
+    counter drop
+  }
+
+  chain output {
+    type filter hook output priority filter; policy drop;
+    oifname "lo" accept
+    tcp flags syn tcp option maxseg size set 1360
+    ct state established,related accept
+    ip daddr __RELAY_EGRESS_IP__ tcp dport __RELAY_EGRESS_PORT__ counter accept
+    counter drop
+  }
+}
+
+table ip6 claude_us_gw_v6 {
+  chain input {
+    type filter hook input priority filter; policy drop;
+    counter drop
+  }
+  chain forward {
+    type filter hook forward priority filter; policy drop;
+    counter drop
+  }
+  chain output {
+    type filter hook output priority filter; policy drop;
+    counter drop
+  }
+}

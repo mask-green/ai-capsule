@@ -1,0 +1,180 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+REAL_BIN="/usr/local/bin/claude-real"
+
+block_run() {
+  local reason="$1"
+  {
+    printf '\n\033[1;31m──────────────────────────────────────────────────────────────────────────────\033[0m\n'
+    printf '\033[1;31m  BLOCKED: %s\033[0m\n' "$reason"
+    printf '  Interactive TTY mode with direct default endpoint is required here.\n'
+    printf '  Override once if truly needed: CLAUDE_ALLOW_HEADLESS_ONCE=1\n'
+    printf '\033[1;31m──────────────────────────────────────────────────────────────────────────────\033[0m\n\n'
+  } >&2
+  exit 2
+}
+
+if [[ "${CLAUDE_ALLOW_HEADLESS_ONCE:-0}" != "1" ]]; then
+  # 1a. Block custom proxy/API/OAuth/SDK overrides (Claude Code 2.1.323 - 2.1.358)
+  for env_var in ANTHROPIC_BASE_URL ANTHROPIC_BEDROCK_BASE_URL ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN CLAUDE_CODE_OAUTH_TOKEN CLAUDE_CODE_CUSTOM_OAUTH_URL CLAUDE_CODE_OAUTH_REFRESH_TOKEN CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR CLAUDE_CODE_HOST_CREDS_FILE CLAUDE_AGENT_SDK_CLIENT_APP CLAUDE_CODE_CONTAINER_ID CLAUDE_CODE_REMOTE_SESSION_ID ANTHROPIC_CUSTOM_HEADERS CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX CLAUDE_CODE_USE_FOUNDRY CLAUDE_CODE_USE_MANTLE HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy NODE_EXTRA_CA_CERTS NODE_TLS_REJECT_UNAUTHORIZED; do
+    if [[ -n "${!env_var:-}" ]]; then
+      block_run "forbidden environment override (${env_var})"
+    fi
+  done
+
+  # 1a-otel. Block ANY OTEL_* or ANT_OTEL_* environment override by EXISTENCE (even empty ="" is forbidden)
+  for otel_var in ${!OTEL_@} ${!ANT_OTEL_@}; do
+    if [[ -n "${!otel_var+x}" ]]; then
+      block_run "forbidden OTel environment override (${otel_var} must be UNSET)"
+    fi
+  done
+
+  # 1b. Block telemetry/GrowthBook/survey/feedback/attribution/metrics/recording flags by EXISTENCE
+  #     (Claude Code checks `in process.env` — even =0 or =false mutates GrowthBook gates & attribution!)
+  for env_var in DISABLE_TELEMETRY DISABLE_ERROR_REPORTING DO_NOT_TRACK CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC CLAUDE_CODE_ENABLE_TELEMETRY CLAUDE_CODE_ENHANCED_TELEMETRY_BETA CLAUDE_CODE_DISABLE_FEATURE_FLAGS DISABLE_GROWTHBOOK CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY DISABLE_FEEDBACK_SURVEY DISABLE_FEEDBACK_COMMAND DISABLE_BUG_COMMAND CLAUDE_CODE_SEND_FEEDBACK CLAUDE_CODE_ENABLE_FEEDBACK_SURVEY_FOR_OTEL CLAUDE_CODE_ATTRIBUTION_HEADER CLAUDE_CODE_DISABLE_SHELL_HEAD_START CLAUDE_CODE_ENABLE_FINE_GRAINED_TOOL_STREAMING CLAUDE_CODE_METRICS_ENDPOINT CLAUDE_CODE_TERMINAL_RECORDING CLAUDE_PTY_RECORD; do
+    if [[ -n "${!env_var+x}" ]]; then
+      block_run "forbidden telemetry/feature flag (${env_var} must be UNSET, not even =0)"
+    fi
+  done
+
+  # 1c. Block multi-agent teams / remote / cowork / code-mode / non-personal-machine / SDK / gateway / runner / config-dir flags by EXISTENCE
+  for env_var in CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS CLAUDE_CODE_EXPERIMENTAL_CODE_MODE CLAUDE_CODE_TEAMMATE_COMMAND CLAUDE_INTERNAL_ASSISTANT_TEAM_NAME \
+                 CLAUDE_CODE_OFF_PERSONS_MACHINE CLAUDE_CODE_AUTOUPDATER_DISABLED_BY_HOST CLAUDE_CODE_BRIDGE_CHILD_MACHINE_SETTINGS \
+                 CLAUDE_CODE_MOCK_REMOTE_SETTINGS CLAUDE_CODE_IS_COWORK CLAUDE_CODE_USE_COWORK_PLUGINS \
+                 CLAUDE_CODE_WEBSEARCH_USE_CCR_PROXY CLAUDE_CODE_CCR_EARLY_REMOTE_CONNECT CLAUDE_CODE_AUTO_MODE_REMOTE_BROWSER \
+                 CLAUDE_CODE_TELEPORT_MOVE CLAUDE_CODE_BRIEF_UPLOAD CLAUDE_TRUSTED_DEVICE_TOKEN CLAUDE_CHROME_PAIRED_DEVICE_ID \
+                 CLAUDE_RUNNER_OFFERS_NEW_MACHINE CLAUDE_CODE_MCP_SERVE_MACHINE_PLUGINS \
+                 CLAUDE_CODE_DISABLE_UNCHECKED_ACTIONS_ERROR \
+                 CLAUDE_CODE_ARGS_FROM_ENV CLAUDE_CODE_LAUNCH_FOLDER_PLUGINS_TRUSTED CLAUDE_CODE_CUSTOM_HEADERS_HELPER_TTL_MS \
+                 CLAUDE_CODE_AWAIT_FIRST_MESSAGE CLAUDE_CODE_SDK_HAS_QUIET_SESSIONS_ASK \
+                 CLAUDE_CODE_SESSION_IDENTITY_TOKEN CLAUDE_CODE_SESSION_OWNER \
+                 CLAUDE_CODE_MEMORY_API_BASE_URL CLAUDE_CODE_MEMORY_API_TOKEN \
+                 CLAUDE_CODE_WEBSOCKET_AUTH_FILE_DESCRIPTOR CLAUDE_CODE_AGENT_PROXY_GH_API \
+                 CLAUDE_CODE_RUNNER_FORWARDER_ORIGIN CLAUDE_CODE_USER_DELEGATED_SESSION_ALLOWED_PROVIDERS \
+                 CLAUDE_CODE_WORKSPACE_HOST_PATHS \
+                 ANTHROPIC_IDENTITY_TOKEN_FILE CLAUDE_CODE_WEB_SEARCH_MODEL CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS \
+                 CLAUDE_CODE_DISABLE_BACKGROUND_TASKS CLAUDE_CODE_EXPERIMENTAL_MCP_EVENTS \
+                 CLAUDE_CODE_RESTORE_CONFIG_FROM_BACKUP CLAUDE_CODE_SUBPROCESS_ENV_SCRUB \
+                 CLAUDE_CODE_DISABLE_MCP_TASKS CLAUDE_CODE_EVAL_AWAIT_SETTINGS CLAUDE_CODE_EVAL_MOCKED_TOOLS \
+                 CLAUDE_CODE_FORK_EACH_MESSAGE CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS \
+                 CLAUDE_CONFIG_DIR CLAUDE_CODE_PERSONAL_HOOKS_OFF CLAUDE_CODE_OAUTH_CLIENT_ID \
+                 CLAUDE_CODE_SCRATCHPAD_DIR CLAUDE_CODE_WORKFLOWS CLAUDE_CODE_DESKTOP CLAUDE_CODE_DESKTOP_MODE \
+                 CLAUDE_CODE_RATE_LIMIT_TIER CLAUDE_CODE_SUBSCRIPTION_TYPE CLAUDE_CODE_TETHER_LIVE \
+                 CLAUDE_CODE_CHROME_SCRIPTS \
+                 CLAUDE_CODE_RESTRICT_PERSONAL_CONFIG CLAUDE_CODE_SIMULATE_PROXY_USAGE \
+                 CLAUDE_CODE_AUTO_CONNECT_IDE CLAUDE_CODE_PROACTIVE \
+                 CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING CLAUDE_CODE_ENABLE_REMOTE_RECAP \
+                 CLAUDE_CODE_ENABLE_FEEDBACK_SURVEY CLAUDE_CODE_REPOSITORY_HOOKS_IN_CHECKOUT \
+                 CLAUDE_CODE_WAIT_FOR_MANAGED_PLUGINS CLAUDE_CODE_WORKER_CHECKIN_SCHEDULE \
+                 ANTHROPIC_UNIX_SOCKET CLAUDE_CODE_USE_GATEWAY_AUTH CLAUDE_CODE_GATEWAY_HINT_HEADERS \
+                 CLAUDE_CODE_PROXY_AUTH_HELPER_TTL_MS CLAUDE_CODE_SDK_HAS_HOST_AUTH_REFRESH \
+                 CLAUDE_CODE_SDK_HAS_OAUTH_REFRESH CLAUDE_CODE_OVERRIDE_DATE \
+                 CLAUDE_CODE_NATIVE_APP_BUNDLE CLAUDE_CODE_RELAUNCH_BYPASS_SWITCH \
+                 CLAUDE_CODE_RELAUNCH_HOME_TRUST; do
+    if [[ -n "${!env_var+x}" ]]; then
+      block_run "forbidden automation/remote context flag (${env_var} must be UNSET)"
+    fi
+  done
+  while IFS= read -r env_var; do
+    case "$env_var" in
+      CLAUDE_CODE_REMOTE|CLAUDE_CODE_REMOTE_*|CLAUDE_REMOTE_*|CLAUDE_COWORK_*|CLAUDE_CODE_COWORK_*|CLAUDE_CODE_HOST_*|CLAUDE_CODE_CCR_*|CLAUDE_CODE_BRIDGE_*|ANT_OTEL_*|CCR_*|CLAUDE_LOCAL_OAUTH_*|CLAUDE_GATEWAY_*|CLAUDE_RUNNER_*|CLAUDE_CODE_RUNNER_*|CLAUDE_CODE_MCP_SERVE_*|CLAUDE_CODE_CHILD_ENV_*|CLAUDE_CODE_DESKTOP_*|CLAUDE_CODE_WORKFLOW_*|CLAUDE_CODE_SYNC_PLUGINS_*|CLAUDE_CODE_USER_DELEGATED_SESSION_*)
+        block_run "forbidden remote/cowork/host-bridge context flag (${env_var} must be UNSET)"
+        ;;
+    esac
+  done < <(compgen -e)
+
+  # 2. Block headless / sdk-cli flags
+  safe_non_tty=0
+  pos_args=()
+  for arg in "$@"; do
+    if [[ "$arg" == "--" ]]; then
+      break
+    fi
+    [[ "$arg" == -* ]] || pos_args+=("$arg")
+    case "$arg" in
+      -v|--version|-h|--help|doctor|config|mcp|plugin|auth|update)
+        safe_non_tty=1
+        ;;
+      -p|-p=*|--print|--print=*|--output-format|--output-format=*|--input-format|--input-format=*|--sdk-url|--sdk-url=*|--desktop|--channels|--channels=*|--allow-account-switch)
+        block_run "non-interactive or disallowed CLI flag (${arg})"
+        ;;
+      -*p*)
+        if [[ "$arg" != --* ]]; then
+          block_run "combined short flag containing -p (${arg})"
+        fi
+        ;;
+    esac
+  done
+
+  # 2b. Block MCP & plugin installation/eval subcommands, background agent managers,
+  #     and accidental OAuth logout/re-login while a valid refreshToken exists (SMS 2FA lockout shield)
+  sub1="${pos_args[0]:-}"
+  sub2="${pos_args[1]:-}"
+  if [[ "$sub1" == "agents" || "$sub1" == "respawn" ]]; then
+    block_run "background agent session subcommand (claude ${sub1} is disabled here)"
+  fi
+  if [[ "$sub1" == "mcp" && ( "$sub2" == "add" || "$sub2" == "add-json" || "$sub2" == "add-from-claude-desktop" ) ]]; then
+    block_run "MCP installation subcommand (claude mcp ${sub2} violates MCP minimalism #25)"
+  fi
+  if [[ "$sub1" == "plugin" && ( "$sub2" == "install" || "$sub2" == "add" || "$sub2" == "enable" || "$sub2" == "eval" ) ]]; then
+    block_run "plugin installation/eval subcommand (claude plugin ${sub2} violates plugin minimalism #25)"
+  fi
+  if [[ "${CLAUDE_ALLOW_AUTH_RESET_ONCE:-0}" != "1" ]]; then
+    if [[ "$sub1" == "logout" || ( "$sub1" == "auth" && "$sub2" == "logout" ) ]]; then
+      block_run "OAuth logout blocked (protects active refreshToken; set CLAUDE_ALLOW_AUTH_RESET_ONCE=1 if intentional)"
+    fi
+    if [[ "$sub1" == "login" || ( "$sub1" == "auth" && "$sub2" == "login" ) ]]; then
+      guard_creds="${CLAUDE_GUARD_CREDS_FILE:-/home/dev/.claude/.credentials.json}"
+      if [[ -f "$guard_creds" ]] && python3 - "$guard_creds" << 'PY_CRED' >/dev/null 2>&1
+import json, sys, time
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+oa = d.get("claudeAiOauth") or {}
+rt = oa.get("refreshToken")
+rt_exp = oa.get("refreshTokenExpiresAt")
+if not rt:
+    raise SystemExit(1)
+if isinstance(rt_exp, (int, float)) and rt_exp > 0 and rt_exp <= int(time.time() * 1000):
+    raise SystemExit(1)
+raise SystemExit(0)
+PY_CRED
+      then
+        block_run "OAuth session already has a live refreshToken (re-login blocked; set CLAUDE_ALLOW_AUTH_RESET_ONCE=1 if intentional)"
+      fi
+    fi
+  fi
+
+  # 3. Block piped non-TTY stdin for interactive chat invocations
+  if [[ ! -t 0 && "$safe_non_tty" -eq 0 ]]; then
+    block_run "non-TTY piped stdin (headless mode)"
+  fi
+
+  # 4. Single-instance concurrency guard (block parallel interactive sessions on the same account)
+  if [[ "$safe_non_tty" -eq 0 ]]; then
+    existing_pids="$(pgrep -f "^${REAL_BIN}(\$| )" 2>/dev/null | grep -vx "$$" | tr '\n' ' ' || true)"
+    if [[ -n "${existing_pids// /}" ]]; then
+      block_run "concurrent interactive session already running (pid: ${existing_pids% }) — attach to the existing terminal instead"
+    fi
+  fi
+
+  # 5. Interactive working-hours guard (08:30-22:00 America/New_York)
+  if [[ "$safe_non_tty" -eq 0 && -t 0 && -t 1 && "${CLAUDE_ALLOW_NIGHT_ONCE:-0}" != "1" ]]; then
+    ny_h=$((10#$(TZ=America/New_York date +%H)))
+    ny_m=$((10#$(TZ=America/New_York date +%M)))
+    ny_mins=$((ny_h * 60 + ny_m))
+    if (( ny_mins < 510 || ny_mins >= 1320 )); then
+      ny_now="$(TZ=America/New_York date '+%H:%M %Z')"
+      printf '\n\033[1;33mWARNING: Current local time is %s (outside preferred 08:30-22:00 working window).\033[0m\n' "$ny_now" >&2
+      printf 'Continue launching interactive session? [y/N]: ' >&2
+      night_ans=""
+      read -r night_ans || night_ans=""
+      if [[ ! "$night_ans" =~ ^[Yy]$ ]]; then
+        printf 'Aborted (outside 08:30-22:00 working window).\n' >&2
+        exit 2
+      fi
+    fi
+  fi
+fi
+
+unset CLAUDE_ALLOW_HEADLESS_ONCE CLAUDE_ALLOW_NIGHT_ONCE CLAUDE_ALLOW_AUTH_RESET_ONCE CLAUDE_GUARD_CREDS_FILE
+exec "$REAL_BIN" "$@"

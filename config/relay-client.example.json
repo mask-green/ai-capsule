@@ -1,0 +1,12 @@
+{
+  "address": "203.0.113.10",
+  "port": 8443,
+  "uuid": "00000000-0000-4000-8000-000000000001",
+  "flow": "xtls-rprx-vision",
+  "network": "raw",
+  "fingerprint": "firefox",
+  "serverName": "www.microsoft.com",
+  "publicKey": "REPLACE_WITH_VLESS_REALITY_PUBLIC_KEY",
+  "shortId": "0123456789abcdef",
+  "spiderX": "/en-us/"
+}

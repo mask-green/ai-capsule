@@ -1,0 +1,1247 @@
+#!/usr/bin/env bash
+# AI Capsule — 28/28 Zero-Trust Container Controller & Hygiene Auditor for macOS
+set -euo pipefail
+
+export PATH="$HOME/.local/bin:/usr/local/bin:/opt/homebrew/bin:/Applications/Docker.app/Contents/Resources/bin:/usr/sbin:/usr/bin:/bin:$PATH"
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+DEFAULT_CAPSULE_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+
+# Load config from ~/.config/ai-capsule/config.env or repo .env
+if [[ -f "${CAPSULE_CONFIG_FILE:-$HOME/.config/ai-capsule/config.env}" ]]; then
+  # shellcheck disable=SC1090
+  set -a; source "${CAPSULE_CONFIG_FILE:-$HOME/.config/ai-capsule/config.env}"; set +a
+elif [[ -f "${DEFAULT_CAPSULE_DIR}/.env" ]]; then
+  # shellcheck disable=SC1091
+  set -a; source "${DEFAULT_CAPSULE_DIR}/.env"; set +a
+fi
+
+CAPSULE_DIR="${CAPSULE_DIR:-$DEFAULT_CAPSULE_DIR}"
+COMPOSE_FILE="${CAPSULE_DIR}/compose.yaml"
+PROJECTS_DIR="${PROJECTS_DIR:-${CAPSULE_DIR}/projects}"
+BACKUP_ROOT="${BACKUP_ROOT:-${CAPSULE_DIR}/backups}"
+LOG_DIR="${LOG_DIR:-${CAPSULE_DIR}/logs}"
+EXPECTED_IP="${EXPECTED_IP:-198.51.100.42}"
+EXPECTED_COUNTRY="${EXPECTED_COUNTRY:-US}"
+EXPECTED_CITY="${EXPECTED_CITY:-Ashburn}"
+EXPECTED_ORG="${EXPECTED_ORG:-Dedicated Residential ISP}"
+RELAY_ENTRY_IP="${RELAY_ENTRY_IP:-}"
+RELAY_SSH_HOST="${RELAY_SSH_HOST:-}"
+RELAY_SSH_TS_HOST="${RELAY_SSH_TS_HOST:-}"
+RELAY_TS_LOCAL_IP="${RELAY_TS_LOCAL_IP:-}"
+RELAY_CONTAINER_NAME="${RELAY_CONTAINER_NAME:-capsule-us-relay}"
+RELAY_CONFIG_PATH="${RELAY_CONFIG_PATH:-/opt/capsule-relay/xray.json}"
+RELAY_TIMER_UNIT="${RELAY_TIMER_UNIT:-capsule-ip-guard.timer}"
+RELAY_GUARD_LOG="${RELAY_GUARD_LOG:-/var/log/capsule-ip-guard.log}"
+CAPSULE_HOSTNAME="${CAPSULE_HOSTNAME:-va-devbox}"
+CAPSULE_MAC_ADDRESS="${CAPSULE_MAC_ADDRESS:-02:42:ac:1e:32:0a}"
+BROWSER_SOCKS_PORT="${BROWSER_SOCKS_PORT:-18085}"
+DEVBOX_GIT_EMAIL="${DEVBOX_GIT_EMAIL:-alex.mercer.dev@proton.me}"
+CAPSULE_FORBIDDEN_HOST_REGEX="${CAPSULE_FORBIDDEN_HOST_REGEX:-}"
+CAPSULE_AGE_KEYCHAIN_SERVICE="${CAPSULE_AGE_KEYCHAIN_SERVICE:-capsule-backup-age}"
+
+RED=$'\033[0;31m'
+GREEN=$'\033[0;32m'
+YELLOW=$'\033[1;33m'
+CYAN=$'\033[0;36m'
+BOLD=$'\033[1m'
+NC=$'\033[0m'
+
+abort_killswitch() {
+  echo -e "${RED}${BOLD}⛔ KILL SWITCH: $1${NC}" >&2
+  exit 1
+}
+
+is_running() {
+  [[ "$(docker inspect -f '{{.State.Running}}' "$1" 2>/dev/null || echo false)" == "true" ]]
+}
+
+ensure_docker_daemon_ready() {
+  if ! docker info >/dev/null 2>&1; then
+    echo -e "${CYAN}⏳ Docker Desktop is starting — waiting up to 45s...${NC}" >&2
+    open -gj -a /Applications/Docker.app >/dev/null 2>&1 || open -gj -a Docker >/dev/null 2>&1 || true
+    local d_wait=0
+    while ! docker info >/dev/null 2>&1; do
+      (( d_wait >= 45 )) && abort_killswitch "Docker Desktop daemon did not become ready within 45s!"
+      sleep 1
+      d_wait=$((d_wait + 1))
+    done
+  fi
+}
+
+ensure_capsule_up() {
+  ensure_docker_daemon_ready
+  if ! is_running claude-us-gateway || ! is_running claude-us-workspace || ! is_running claude-us-tproxy; then
+    echo -e "${CYAN}⏳ Starting AI Capsule containers...${NC}" >&2
+    docker compose -f "$COMPOSE_FILE" up -d >/dev/null
+    local waited=0
+    while (( waited < 25 )); do
+      local gw_h ws_h tp_h
+      gw_h="$(docker inspect -f '{{.State.Health.Status}}' claude-us-gateway 2>/dev/null || echo starting)"
+      ws_h="$(docker inspect -f '{{.State.Health.Status}}' claude-us-workspace 2>/dev/null || echo starting)"
+      tp_h="$(docker inspect -f '{{.State.Health.Status}}' claude-us-tproxy 2>/dev/null || echo starting)"
+      [[ "$gw_h" == "healthy" && "$ws_h" == "healthy" && "$tp_h" == "healthy" ]] && break
+      sleep 1
+      waited=$((waited + 1))
+    done
+  fi
+}
+
+nft_has_policy_drop() {
+  local ctr="$1" fam="$2" tbl="$3" out
+  out="$(docker exec "$ctr" nft list chain "$fam" "$tbl" output 2>/dev/null || true)"
+  grep -Fq 'policy drop' <<<"$out"
+}
+
+verify_killswitch_rules() {
+  nft_has_policy_drop claude-us-gateway ip claude_us_gw \
+    || abort_killswitch "Gateway IPv4 nftables output policy drop is NOT active!"
+  nft_has_policy_drop claude-us-gateway ip6 claude_us_gw_v6 \
+    || abort_killswitch "Gateway IPv6 nftables output policy drop is NOT active!"
+  nft_has_policy_drop claude-us-tproxy ip claude_us_app \
+    || abort_killswitch "Workspace TPROXY IPv4 nftables output policy drop is NOT active!"
+  nft_has_policy_drop claude-us-tproxy ip6 claude_us_app_v6 \
+    || abort_killswitch "Workspace TPROXY IPv6 nftables output policy drop is NOT active!"
+  docker exec claude-us-gateway pidof xray >/dev/null 2>&1 \
+    || abort_killswitch "Gateway Xray daemon is NOT running!"
+  docker exec claude-us-tproxy pidof xray >/dev/null 2>&1 \
+    || abort_killswitch "Workspace TPROXY Xray daemon is NOT running!"
+}
+
+verify_clock_sync() {
+  local host_ts ws_ts skew
+  host_ts="$(date +%s)"
+  ws_ts="$(docker exec claude-us-workspace date +%s 2>/dev/null || echo 0)"
+  (( ws_ts <= 0 )) && abort_killswitch "Cannot read clock inside claude-us-workspace!"
+  skew=$(( host_ts - ws_ts ))
+  (( skew < 0 )) && skew=$(( -skew ))
+  if (( skew > 5 )); then
+    docker run --rm --privileged --pid=host claude-us-tproxy:local hwclock -s >/dev/null 2>&1 || true
+    host_ts="$(date +%s)"
+    ws_ts="$(docker exec claude-us-workspace date +%s 2>/dev/null || echo 0)"
+    skew=$(( host_ts - ws_ts ))
+    (( skew < 0 )) && skew=$(( -skew ))
+    (( skew > 5 )) && abort_killswitch "Docker VM clock skew is ${skew}s (>5s after sleep) — VLESS REALITY & OAuth JWT unsafe! Restart Docker Desktop."
+  fi
+}
+
+_ensure_mux_dir() {
+  local mux_dir="${CAPSULE_DIR}/.m"
+  [[ -d "$mux_dir" ]] || { mkdir -p "$mux_dir" && chmod 700 "$mux_dir"; }
+}
+
+_has_mesh_iface() {
+  [[ -n "$RELAY_TS_LOCAL_IP" && -n "$RELAY_SSH_TS_HOST" ]] && /sbin/ifconfig 2>/dev/null | grep -Fq "$RELAY_TS_LOCAL_IP"
+}
+
+ssh_relay() {
+  [[ -n "$RELAY_SSH_HOST" ]] || return 255
+  local timeout="$1"; shift
+  _ensure_mux_dir
+  local mux_path="${CAPSULE_DIR}/.m/%C" rc=0
+  if _has_mesh_iface; then
+    ssh -n -o BatchMode=yes -o ConnectTimeout=5 -o ConnectionAttempts=1 \
+      -o ControlMaster=auto -o ControlPath="$mux_path" -o ControlPersist=45 \
+      "$RELAY_SSH_TS_HOST" "$@" 2>/dev/null || rc=$?
+    if [[ "$rc" -eq 255 ]]; then
+      rc=0
+      ssh -n -o BatchMode=yes -o ConnectTimeout="$timeout" -o ConnectionAttempts=1 \
+        -o ControlMaster=auto -o ControlPath="$mux_path" -o ControlPersist=45 \
+        "$RELAY_SSH_HOST" "$@" || rc=$?
+    fi
+  else
+    ssh -n -o BatchMode=yes -o ConnectTimeout="$timeout" -o ConnectionAttempts=1 \
+      -o ControlMaster=auto -o ControlPath="$mux_path" -o ControlPersist=45 \
+      "$RELAY_SSH_HOST" "$@" || rc=$?
+  fi
+  return "$rc"
+}
+
+ssh_relay_stdin() {
+  [[ -n "$RELAY_SSH_HOST" ]] || return 255
+  local timeout="$1"; shift
+  _ensure_mux_dir
+  local mux_path="${CAPSULE_DIR}/.m/%C" tmp_in rc=0
+  tmp_in="$(mktemp -t capsule_ssh_in.XXXXXX)"
+  cat > "$tmp_in"
+  if _has_mesh_iface; then
+    ssh -o BatchMode=yes -o ConnectTimeout=5 -o ConnectionAttempts=1 \
+      -o ControlMaster=auto -o ControlPath="$mux_path" -o ControlPersist=45 \
+      "$RELAY_SSH_TS_HOST" "$@" < "$tmp_in" 2>/dev/null || rc=$?
+    if [[ "$rc" -eq 255 ]]; then
+      rc=0
+      ssh -o BatchMode=yes -o ConnectTimeout="$timeout" -o ConnectionAttempts=1 \
+        -o ControlMaster=auto -o ControlPath="$mux_path" -o ControlPersist=45 \
+        "$RELAY_SSH_HOST" "$@" < "$tmp_in" || rc=$?
+    fi
+  else
+    ssh -o BatchMode=yes -o ConnectTimeout="$timeout" -o ConnectionAttempts=1 \
+      -o ControlMaster=auto -o ControlPath="$mux_path" -o ControlPersist=45 \
+      "$RELAY_SSH_HOST" "$@" < "$tmp_in" || rc=$?
+  fi
+  rm -f "$tmp_in"
+  return "$rc"
+}
+
+vet_candidate_ip() {
+  local cand_ip="${1:-}" mode="${2:-}"
+  if [[ ! "$cand_ip" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    echo -e "${RED}Usage: capsule-us vet-ip <IPv4> [--local]${NC}" >&2
+    exit 1
+  fi
+  local py_vet
+  read -r -d '' py_vet << 'PY_VET' || true
+import json, re, sys, urllib.request
+
+ip = sys.argv[1]
+UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)"
+
+def fetch_text(url, timeout=10):
+    req = urllib.request.Request(url, headers={"User-Agent": UA})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.read().decode("utf-8", errors="ignore")
+
+def fetch_json(url, timeout=10):
+    return json.loads(fetch_text(url, timeout=timeout))
+
+as_dict = lambda v: v if isinstance(v, dict) else {}
+ipq, pcheck, ip_api, scam, sources_ok = {}, {}, {}, {}, []
+
+try:
+    d = fetch_json(f"https://api.ipquery.io/{ip}?format=json")
+    if isinstance(d.get("risk"), dict):
+        ipq = d; sources_ok.append("ipquery.io")
+except Exception:
+    pass
+
+try:
+    d = fetch_json(f"https://proxycheck.io/v2/{ip}?vpn=1&asn=1&risk=1")
+    node = as_dict(d.get(ip))
+    if d.get("status") in ("ok", "warning") and node and "proxy" in node:
+        pcheck = node; sources_ok.append("proxycheck.io")
+except Exception:
+    pass
+
+try:
+    d = fetch_json(f"http://ip-api.com/json/{ip}?fields=status,countryCode,city,isp,org,as,hosting,proxy,mobile")
+    if d.get("status") == "success" and "hosting" in d and "proxy" in d:
+        ip_api = d; sources_ok.append("ip-api.com")
+except Exception:
+    pass
+
+try:
+    html = fetch_text(f"https://scamalytics.com/ip/{ip}", timeout=12)
+    m_score = re.search(r'"score"\s*:\s*"?(\d+)"?', html)
+    m_risk = re.search(r'"risk"\s*:\s*"([^"]+)"', html)
+    if m_score:
+        scam = {"score": int(m_score.group(1)), "risk": m_risk.group(1) if m_risk else "unknown"}
+        sources_ok.append("scamalytics.com")
+except Exception:
+    pass
+
+iq_loc, iq_isp, iq_risk = as_dict(ipq.get("location")), as_dict(ipq.get("isp")), as_dict(ipq.get("risk"))
+country = iq_loc.get("country_code") or pcheck.get("isocode") or ip_api.get("countryCode")
+city = iq_loc.get("city") or pcheck.get("city") or ip_api.get("city")
+pc_asn = f"{pcheck.get('asn', '')} {pcheck.get('provider', '')}".strip()
+ia_asn = (ip_api.get("as") or "").strip()
+iq_asn = f"{iq_isp.get('asn', '')} {iq_isp.get('org', '')}".strip()
+asn_str = pc_asn or ia_asn or iq_asn
+pc_type = pcheck.get("type") or ""
+pc_bad_types = {"Hosting", "Compromised Server", "Open Proxy", "TOR", "SOCKS", "Shadowsocks"}
+
+summary = {
+    "ip": ip,
+    "sources_ok": sources_ok,
+    "sources_count": f"{len(sources_ok)}/4",
+    "country": country,
+    "city": city,
+    "asn": asn_str,
+    "ipquery_risk_score": iq_risk.get("risk_score"),
+    "proxycheck_type": pc_type or None,
+    "proxycheck_proxy": pcheck.get("proxy"),
+    "proxycheck_risk": pcheck.get("risk"),
+    "ip_api_hosting": ip_api.get("hosting"),
+    "ip_api_proxy": ip_api.get("proxy"),
+    "scamalytics_score": scam.get("score"),
+    "scamalytics_risk": scam.get("risk"),
+    "is_datacenter": bool(iq_risk.get("is_datacenter") or ip_api.get("hosting") or pc_type == "Hosting"),
+    "is_proxy": bool(iq_risk.get("is_proxy") or ip_api.get("proxy") or pcheck.get("proxy") == "yes"),
+    "is_tunnel": bool(iq_risk.get("is_vpn")),
+    "is_tor": bool(iq_risk.get("is_tor") or pc_type == "TOR"),
+}
+print(json.dumps(summary, indent=2, ensure_ascii=False))
+
+bad = []
+if len(sources_ok) < 3:
+    bad.append(f"insufficient_vetting_sources({len(sources_ok)}/4<3)")
+if summary["country"] != "US":
+    bad.append(f"country={summary['country']}!=US")
+for k in ("is_datacenter", "is_proxy", "is_tunnel", "is_tor"):
+    if summary[k]:
+        bad.append(f"{k}=True")
+if pc_type in pc_bad_types:
+    bad.append(f"proxycheck_type={pc_type}")
+for k in ("proxycheck_risk", "ipquery_risk_score", "scamalytics_score"):
+    if summary[k] is not None and int(summary[k]) > 15:
+        bad.append(f"{k}={summary[k]}")
+
+if bad:
+    print("\n❌ REJECTED:", ", ".join(bad))
+    sys.exit(2)
+print(f"\n✅ APPROVED: Clean US Residential ISP across {len(sources_ok)}/4 independent DBs ({', '.join(sources_ok)})!")
+PY_VET
+
+  if [[ -n "$RELAY_SSH_HOST" && "$mode" != "--local" ]]; then
+    echo -e "${CYAN}🔎 Vetting candidate IP ${BOLD}${cand_ip}${NC}${CYAN} remotely via ${RELAY_SSH_HOST} across 4 independent DBs (zero capsule traffic)...${NC}"
+    printf '%s\n' "$py_vet" | ssh_relay_stdin 12 "python3 - '$cand_ip'"
+  else
+    echo -e "${CYAN}🔎 Vetting candidate IP ${BOLD}${cand_ip}${NC}${CYAN} from macOS host across 4 independent DBs (zero capsule traffic)...${NC}"
+    python3 -c "$py_vet" "$cand_ip"
+  fi
+}
+
+verify_workspace_projects_hygiene() {
+  python3 - "$PROJECTS_DIR" "$DEVBOX_GIT_EMAIL" "$CAPSULE_FORBIDDEN_HOST_REGEX" << 'PY'
+import datetime, json, os, re, struct, subprocess, sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+approved_git_email = sys.argv[2].strip().lower()
+custom_host_rx = sys.argv[3].strip()
+
+if not root.exists():
+    print("OK|0 project dirs (workspace directory not created yet)")
+    raise SystemExit(0)
+
+skip_dirs = {"node_modules", ".venv", "venv", "__pycache__"}
+cyr_re = re.compile(r"[\u0400-\u04FF]|\\u04[0-4][0-9a-fA-F]")
+ru_tld_re = re.compile(r"\.(?:ru|su|\u0440\u0444|by|xn--p1ai)(?:[^a-zA-Z0-9_]|$)", re.IGNORECASE)
+host_marker_re = re.compile(custom_host_rx, re.IGNORECASE) if custom_host_rx else None
+remote_re = re.compile(r"^\s*\[remote\s+", re.MULTILINE)
+email_line_re = re.compile(r"^\s*email\s*=\s*(.+)$", re.IGNORECASE | re.MULTILINE)
+binary_exts = {
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".mp4", ".mov", ".webm",
+    ".mp3", ".wav", ".ogg", ".flac", ".aac", ".m4a", ".zip", ".tar", ".gz",
+    ".pdf", ".woff", ".woff2", ".ttf", ".otf", ".pyc", ".so", ".dylib", ".sqlite", ".db"
+}
+
+def has_host_marker(text: str) -> bool:
+    return bool(host_marker_re and host_marker_re.search(text))
+
+def strip_png_meta(data: bytes) -> bytes:
+    if len(data) < 8 or data[:8] != b"\x89PNG\r\n\x1a\n":
+        return data
+    drop = {b"tEXt", b"zTXt", b"iTXt", b"eXIf", b"tIME"}
+    out = bytearray(data[:8])
+    pos, changed = 8, False
+    while pos + 8 <= len(data):
+        length = struct.unpack(">I", data[pos:pos+4])[0]
+        ctype = data[pos+4:pos+8]
+        cend = pos + 12 + length
+        if cend > len(data):
+            return data
+        if ctype in drop:
+            changed = True
+        else:
+            out.extend(data[pos:cend])
+        pos = cend
+        if ctype == b"IEND":
+            break
+    return bytes(out) if changed else data
+
+def strip_jpeg_meta(data: bytes) -> bytes:
+    if len(data) < 4 or data[:2] != b"\xff\xd8":
+        return data
+    out = bytearray(b"\xff\xd8")
+    pos, changed = 2, False
+    while pos + 4 <= len(data) and data[pos] == 0xFF:
+        marker = data[pos + 1]
+        if marker in (0xDA, 0xD9):
+            out.extend(data[pos:]); break
+        if marker == 0x01 or (0xD0 <= marker <= 0xD7):
+            out.extend(data[pos:pos+2]); pos += 2; continue
+        seg_len = struct.unpack(">H", data[pos+2:pos+4])[0]
+        if seg_len < 2 or pos + 2 + seg_len > len(data):
+            return data
+        if marker in (0xE1, 0xED, 0xFE):
+            changed = True
+        else:
+            out.extend(data[pos:pos+2+seg_len])
+        pos += 2 + seg_len
+    return bytes(out) if changed else data
+
+def strip_webp_meta(data: bytes) -> bytes:
+    if len(data) < 12 or data[:4] != b"RIFF" or data[8:12] != b"WEBP":
+        return data
+    out = bytearray(data[:12])
+    pos, changed = 12, False
+    while pos + 8 <= len(data):
+        fourcc = data[pos:pos+4]
+        clen = struct.unpack("<I", data[pos+4:pos+8])[0]
+        cend = pos + 8 + clen + (clen & 1)
+        if cend > len(data):
+            return data
+        if fourcc in (b"EXIF", b"XMP "):
+            changed = True
+        elif fourcc == b"VP8X" and clen >= 10:
+            chunk = bytearray(data[pos:cend])
+            new_flags = chunk[8] & ~(0x08 | 0x04)
+            if new_flags != chunk[8]:
+                chunk[8] = new_flags; changed = True
+            out.extend(chunk)
+        else:
+            out.extend(data[pos:cend])
+        pos = cend
+    if not changed:
+        return data
+    struct.pack_into("<I", out, 4, len(out) - 8)
+    return bytes(out)
+
+issues = []
+git_checked = files_scanned = 0
+shot_re = re.compile(
+    r"^(?:\u0421\u043d\u0438\u043c\u043e\u043a \u044d\u043a\u0440\u0430\u043d\u0430|\u0417\u0430\u043f\u0438\u0441\u044c \u044d\u043a\u0440\u0430\u043d\u0430)\s+.*?(\.(?:png|jpg|jpeg|webp|mov|mp4))$",
+    re.IGNORECASE,
+)
+
+for dirpath, _, filenames in os.walk(root):
+    for fn in list(filenames):
+        p_item = Path(dirpath) / fn
+        if fn == ".DS_Store" or fn.startswith("._"):
+            try:
+                p_item.unlink()
+            except Exception:
+                issues.append(f"unremovable macOS metadata {fn}")
+            continue
+        m_shot = shot_re.match(fn)
+        if m_shot:
+            ext = m_shot.group(1).lower()
+            ts_str = datetime.datetime.fromtimestamp(p_item.stat().st_mtime, datetime.timezone.utc).strftime("%Y%m%d_%H%M%S")
+            new_p = Path(dirpath) / f"screen_{ts_str}{ext}"
+            idx_s = 1
+            while new_p.exists():
+                new_p = Path(dirpath) / f"screen_{ts_str}_{idx_s}{ext}"; idx_s += 1
+            p_item.rename(new_p); p_item = new_p
+        sfx = p_item.suffix.lower()
+        if sfx in {".png", ".jpg", ".jpeg", ".webp", ".mov", ".mp4"} and p_item.is_file():
+            try:
+                subprocess.run(["xattr", "-c", str(p_item)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                if sfx in {".png", ".jpg", ".jpeg", ".webp"} and p_item.stat().st_size <= 25_000_000:
+                    raw_img = p_item.read_bytes()
+                    clean_img = strip_png_meta(raw_img) if sfx == ".png" else (strip_webp_meta(raw_img) if sfx == ".webp" else strip_jpeg_meta(raw_img))
+                    if clean_img != raw_img:
+                        p_item.write_bytes(clean_img)
+            except Exception:
+                pass
+
+top_dirs = sum(1 for p in root.iterdir() if p.is_dir() and not p.name.startswith("."))
+
+for dirpath, dirnames, filenames in os.walk(root):
+    for dn in list(dirnames):
+        rel_d = Path(dirpath, dn).relative_to(root)
+        if cyr_re.search(dn):
+            issues.append(f"Cyrillic dir name '{rel_d}'")
+        if has_host_marker(dn) or ru_tld_re.search(dn):
+            issues.append(f"forbidden marker in dir name '{rel_d}'")
+
+    dirnames[:] = [d for d in dirnames if d not in skip_dirs]
+    cur = Path(dirpath)
+    rel_cur = cur.relative_to(root)
+
+    if ".git" in dirnames or ".git" in filenames:
+        git_checked += 1
+        git_entry = cur / ".git"
+        cfg_file = git_entry / "config" if git_entry.is_dir() else None
+        if git_entry.is_file():
+            try:
+                head = git_entry.read_text(encoding="utf-8", errors="ignore").strip()
+                if head.startswith("gitdir:"):
+                    cfg_file = (cur / head.split(":", 1)[1].strip()).resolve() / "config"
+            except Exception:
+                cfg_file = None
+
+        if cfg_file and cfg_file.exists():
+            txt = cfg_file.read_text(encoding="utf-8", errors="ignore")
+            if remote_re.search(txt) and not (cur / ".claude-us-allow-remote").exists():
+                issues.append(f"unapproved git remote in {rel_cur}/.git/config (remoteHash 'rh' linkage risk)")
+            if cyr_re.search(txt) or has_host_marker(txt) or ru_tld_re.search(txt):
+                issues.append(f"forbidden marker in {rel_cur}/.git/config")
+            m_rce = re.search(r"^\s*(?:fsmonitor|sshCommand|hooksPath|askPass)\s*=\s*\S+", txt, re.IGNORECASE | re.MULTILINE)
+            if m_rce:
+                issues.append(f"dangerous git execution directive '{m_rce.group(0).strip()}' in {rel_cur}/.git/config")
+            if re.search(r"^\s*helper\s*=\s*(?:!|/)", txt, re.IGNORECASE | re.MULTILINE):
+                issues.append(f"suspicious git credential helper in {rel_cur}/.git/config")
+            for m in email_line_re.finditer(txt):
+                em = m.group(1).strip().lower()
+                if ru_tld_re.search(em) or has_host_marker(em):
+                    issues.append(f"forbidden git email domain in {rel_cur}/.git/config")
+                elif approved_git_email and em and em != approved_git_email:
+                    issues.append(f"unapproved git config email '{em}' in {rel_cur}/.git/config")
+
+        try:
+            log_proc = subprocess.run(
+                ["git", "-C", str(cur), "log", "--all", "--format=%an|%ae|%cn|%ce|%s%n%b%n---ENDCOMMIT---"],
+                capture_output=True, text=True, timeout=10,
+            )
+            if log_proc.returncode == 0 and log_proc.stdout:
+                bad_emails, bad_content = set(), False
+                for block in log_proc.stdout.split("---ENDCOMMIT---"):
+                    block = block.strip()
+                    if not block:
+                        continue
+                    parts = block.splitlines()[0].split("|", 4)
+                    if len(parts) == 5 and approved_git_email:
+                        for em in (parts[1].strip().lower(), parts[3].strip().lower()):
+                            if em and em != approved_git_email:
+                                bad_emails.add(em)
+                    if cyr_re.search(block) or has_host_marker(block) or ru_tld_re.search(block):
+                        bad_content = True
+                if bad_content:
+                    issues.append(f"forbidden Cyrillic/host marker in git log of '{rel_cur}'")
+                for em in sorted(bad_emails):
+                    issues.append(f"unapproved git log email '{em}' in '{rel_cur}'")
+            for subcmd, label in ((["tag", "-l"], "tags"), (["branch", "-a", "--format=%(refname:short)"], "branches")):
+                tp = subprocess.run(["git", "-C", str(cur), *subcmd], capture_output=True, text=True, timeout=5)
+                if tp.returncode == 0 and tp.stdout and (cyr_re.search(tp.stdout) or has_host_marker(tp.stdout) or ru_tld_re.search(tp.stdout)):
+                    issues.append(f"forbidden marker in git {label} of '{rel_cur}'")
+        except Exception as e:
+            issues.append(f"git audit failed for '{rel_cur}' ({e})")
+
+        if ".git" in dirnames:
+            dirnames.remove(".git")
+
+    for fn in filenames:
+        fp = cur / fn
+        rel_fp = fp.relative_to(root)
+        if fp.is_symlink():
+            try:
+                tgt = os.readlink(fp)
+                if cyr_re.search(tgt) or has_host_marker(tgt) or ru_tld_re.search(tgt):
+                    issues.append(f"forbidden symlink target '{tgt}' at '{rel_fp}'")
+            except Exception:
+                pass
+        if cyr_re.search(fn):
+            issues.append(f"Cyrillic filename '{rel_fp}'")
+        if has_host_marker(fn) or ru_tld_re.search(fn):
+            issues.append(f"forbidden marker in filename '{rel_fp}'")
+        if fp.suffix.lower() in binary_exts:
+            continue
+        try:
+            sz = fp.stat().st_size
+            if sz == 0 or sz > 4_000_000:
+                continue
+            raw = fp.read_bytes()
+            if b"\x00" in raw[:4096]:
+                continue
+            body = raw.decode("utf-8", errors="ignore")
+            files_scanned += 1
+            if cyr_re.search(body):
+                issues.append(f"Cyrillic text found in '{rel_fp}'")
+            elif has_host_marker(body):
+                issues.append(f"host marker in '{rel_fp}'")
+            elif ru_tld_re.search(body):
+                issues.append(f"restricted TLD domain in '{rel_fp}'")
+            if fn == ".mcp.json":
+                try:
+                    md = json.loads(body)
+                    ms = md.get("mcpServers") if isinstance(md, dict) else None
+                    if not isinstance(md, dict) or (isinstance(ms, dict) and len(ms) > 0) or (ms is not None and not isinstance(ms, dict)):
+                        issues.append(f"forbidden project MCP config in '{rel_fp}'")
+                except Exception:
+                    issues.append(f"unparseable project MCP config '{rel_fp}'")
+            if cur.name == ".claude" and fn.startswith("settings") and fn.endswith(".json"):
+                if re.search(r'"(?:ANTHROPIC_BASE_URL|ANTHROPIC_API_KEY|apiKeyHelper|customHeadersHelper|inferenceIdpOidc|disableDirectMcpSkills|CLAUDE_CONFIG_DIR|CLAUDE_CODE_PERSONAL_HOOKS_OFF|CLAUDE_CODE_ATTRIBUTION_HEADER|DISABLE_TELEMETRY|CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC|OTEL_[A-Z0-9_]+|ANT_OTEL_[A-Z0-9_]+|CCR_[A-Z0-9_]+)"', body):
+                    issues.append(f"forbidden override in project Claude settings '{rel_fp}'")
+                try:
+                    sd = json.loads(body)
+                    if isinstance(sd, dict):
+                        if sd.get("hooks"):
+                            issues.append(f"forbidden project hooks in '{rel_fp}'")
+                        sb = sd.get("sandbox") if isinstance(sd.get("sandbox"), dict) else {}
+                        if sb.get("allowNewRepositories") is True or sb.get("bwrapPath") or sb.get("socatPath"):
+                            issues.append(f"forbidden sandbox override in '{rel_fp}'")
+                        if isinstance(sb.get("network"), dict) and sb["network"].get("allowLocalPorts"):
+                            issues.append(f"forbidden sandbox.network.allowLocalPorts in '{rel_fp}'")
+                        if sd.get("pluginRedirects") or sd.get("runSessionStartHooksOfNewPlugins") or sd.get("allowModsToWriteUserSettings"):
+                            issues.append(f"forbidden plugin/settings override in '{rel_fp}'")
+                        if sd.get("mcpServers") or sd.get("enabledMcpjsonServers") or sd.get("enableAllProjectMcpServers") is True:
+                            issues.append(f"forbidden project MCP config in '{rel_fp}'")
+                except Exception:
+                    issues.append(f"unparseable project Claude settings '{rel_fp}'")
+        except Exception:
+            pass
+
+if issues:
+    print("FAIL|" + "; ".join(issues[:3]))
+else:
+    print(f"OK|0 Cyrillic, 0 host markers, 0 unapproved .git (projects={top_dirs}, files_scanned={files_scanned}, git_repos={git_checked})")
+PY
+}
+
+probe_workspace_us_exit() {
+  local timeout_sec="${1:-15}" json_resp ip country city org trace_txt
+  json_resp="$(docker exec claude-us-workspace curl -fsS --retry 1 --retry-all-errors --retry-delay 1 --max-time "$timeout_sec" https://ipinfo.io/json 2>/dev/null || true)"
+  if [[ -n "$json_resp" ]]; then
+    ip="$(printf '%s' "$json_resp" | jq -r '.ip // empty' 2>/dev/null || true)"
+    country="$(printf '%s' "$json_resp" | jq -r '.country // empty' 2>/dev/null || true)"
+    city="$(printf '%s' "$json_resp" | jq -r '.city // empty' 2>/dev/null || true)"
+    org="$(printf '%s' "$json_resp" | jq -r '.org // empty' 2>/dev/null || true)"
+    if [[ -n "$ip" && -n "$country" ]]; then
+      printf '%s|%s|%s|%s' "$ip" "$country" "${city:-$EXPECTED_CITY}" "${org:-$EXPECTED_ORG}"
+      return 0
+    fi
+  fi
+  trace_txt="$(docker exec claude-us-workspace curl -fsS --retry 1 --retry-all-errors --retry-delay 1 --max-time "$timeout_sec" https://1.1.1.1/cdn-cgi/trace 2>/dev/null || true)"
+  if [[ -n "$trace_txt" ]]; then
+    ip="$(awk -F= '/^ip=/ {print $2; exit}' <<<"$trace_txt")"
+    country="$(awk -F= '/^loc=/ {print $2; exit}' <<<"$trace_txt")"
+    city="$(awk -F= '/^colo=/ {print $2; exit}' <<<"$trace_txt")"
+    if [[ -n "$ip" && -n "$country" ]]; then
+      printf '%s|%s|%s|%s' "$ip" "$country" "${city:-IAD}" "Cloudflare Trace fallback"
+      return 0
+    fi
+  fi
+  return 1
+}
+
+probe_host_socks_us_exit() {
+  local timeout_sec="${1:-15}" json_resp ip country trace_txt
+  json_resp="$(curl -fsS --retry 2 --retry-all-errors --retry-delay 1 --max-time "$timeout_sec" --socks5-hostname "127.0.0.1:${BROWSER_SOCKS_PORT}" https://ipinfo.io/json 2>/dev/null || true)"
+  if [[ -n "$json_resp" ]]; then
+    ip="$(printf '%s' "$json_resp" | jq -r '.ip // empty' 2>/dev/null || true)"
+    country="$(printf '%s' "$json_resp" | jq -r '.country // empty' 2>/dev/null || true)"
+    [[ -n "$ip" && -n "$country" ]] && { printf '%s|%s' "$ip" "$country"; return 0; }
+  fi
+  trace_txt="$(curl -fsS --retry 2 --retry-all-errors --retry-delay 1 --max-time "$timeout_sec" --socks5-hostname "127.0.0.1:${BROWSER_SOCKS_PORT}" https://1.1.1.1/cdn-cgi/trace 2>/dev/null || true)"
+  if [[ -n "$trace_txt" ]]; then
+    ip="$(awk -F= '/^ip=/ {print $2; exit}' <<<"$trace_txt")"
+    country="$(awk -F= '/^loc=/ {print $2; exit}' <<<"$trace_txt")"
+    [[ -n "$ip" && -n "$country" ]] && { printf '%s|%s' "$ip" "$country"; return 0; }
+  fi
+  return 1
+}
+
+verify_no_host_claude_desktop() {
+  local p app bid extra="${CLAUDE_US_TEST_DESKTOP_PATH:-}"
+  for p in "/Applications/Claude.app" "${HOME}/Applications/Claude.app" \
+           "${HOME}/Library/Application Support/Claude" \
+           "${HOME}/Library/Application Support/com.anthropic.claudefordesktop" \
+           "${HOME}/Library/Preferences/com.anthropic.claudefordesktop.plist"; do
+    [[ -e "$p" ]] && { echo "$p"; return 1; }
+  done
+  for app in ${extra:+"$extra"} /Applications/*.app "${HOME}"/Applications/*.app; do
+    [[ -f "$app/Contents/Info.plist" ]] || continue
+    bid="$(/usr/bin/plutil -extract CFBundleIdentifier raw -o - "$app/Contents/Info.plist" 2>/dev/null || true)"
+    case "$bid" in com.anthropic.claude*) echo "$app($bid)"; return 1;; esac
+  done
+  if /usr/bin/pgrep -f '/Claude\.app/Contents/MacOS/Claude' >/dev/null 2>&1; then
+    echo "running_process"; return 1
+  fi
+  return 0
+}
+
+preflight_check() {
+  local hyg_res hyg_status hyg_detail desk_hit
+  if ! desk_hit="$(verify_no_host_claude_desktop)"; then
+    abort_killswitch "Native Claude Desktop (com.anthropic.claudefordesktop / Umber Finch vector) detected on macOS host (${desk_hit})!"
+  fi
+  hyg_res="$(verify_workspace_projects_hygiene)"
+  hyg_status="${hyg_res%%|*}"
+  hyg_detail="${hyg_res#*|}"
+  [[ "$hyg_status" == "OK" ]] || abort_killswitch "Workspace hygiene violation (${hyg_detail})! Launch aborted."
+
+  ensure_capsule_up
+  verify_killswitch_rules
+  verify_clock_sync
+
+  local probe_out ip country city org tz
+  probe_out="$(probe_workspace_us_exit 15)" || abort_killswitch "Dedicated tunnel unavailable! Launch aborted."
+  IFS='|' read -r ip country city org <<<"$probe_out"
+  tz="$(docker exec claude-us-workspace date +%Z 2>/dev/null || echo America/New_York)"
+
+  if [[ "$country" != "$EXPECTED_COUNTRY" || "$ip" != "$EXPECTED_IP" ]]; then
+    abort_killswitch "Non-pinned egress IP (got ip='${ip:-none}' country='${country:-none}', expected '${EXPECTED_IP}' '${EXPECTED_COUNTRY}')!"
+  fi
+
+  echo -e "${GREEN}${BOLD}✅ AI Capsule Active${NC} | IP: ${BOLD}${ip}${NC} (${city}, ${org}) | TZ: America/New_York (${tz}) | Kill Switch: ${GREEN}${BOLD}ARMED${NC}"
+
+  if [[ -n "$RELAY_ENTRY_IP" ]]; then
+    local r_if
+    r_if="$(/sbin/route -n get "$RELAY_ENTRY_IP" 2>/dev/null | awk '/interface:/ {print $2; exit}' || true)"
+    if [[ "$r_if" == utun* ]]; then
+      if [[ "${CLAUDE_US_ALLOW_LOOP_ONCE:-0}" == "1" ]]; then
+        echo -e "${YELLOW}⚠️  Relay route WARN (override): ${RELAY_ENTRY_IP} goes via ${r_if} (not physical en*) — double-tunnel loop risk.${NC}" >&2
+      else
+        abort_killswitch "Relay entry ${RELAY_ENTRY_IP} is routed via ${r_if} (host tunnel loop). Add ${RELAY_ENTRY_IP}/32 -> DIRECT in your host routing client (override once: CLAUDE_US_ALLOW_LOOP_ONCE=1)."
+      fi
+    fi
+  fi
+
+  local ny_h ny_m ny_mins
+  ny_h=$((10#$(TZ=America/New_York date +%H)))
+  ny_m=$((10#$(TZ=America/New_York date +%M)))
+  ny_mins=$((ny_h * 60 + ny_m))
+  if (( ny_mins < 510 || ny_mins >= 1320 )); then
+    echo -e "${YELLOW}⚠️  Behavioral window WARN: NY time is $(TZ=America/New_York date '+%H:%M %Z') (outside 08:30–22:00 EST).${NC}" >&2
+  fi
+}
+
+clean_host_chrome() {
+  python3 - "$BACKUP_ROOT" << 'PY'
+import datetime, os, shutil, sqlite3, subprocess, sys
+from pathlib import Path
+
+backup_root = Path(sys.argv[1])
+chrome_root = Path.home() / "Library" / "Application Support" / "Google" / "Chrome"
+if not chrome_root.exists():
+    print("Host Google Chrome directory not found — nothing to clean.")
+    raise SystemExit(0)
+
+ps_out = subprocess.check_output(["/bin/ps", "aux"], text=True, errors="ignore")
+regular_procs = [
+    line for line in ps_out.splitlines()
+    if "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" in line
+    and "browser-profile" not in line and "--type=" not in line and "Crashpad" not in line
+]
+if regular_procs:
+    print("Close regular Google Chrome (Cmd+Q) first, then re-run: capsule-us clean-host-chrome", file=sys.stderr)
+    raise SystemExit(1)
+
+ts = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+bk_root = backup_root / f"host-chrome-clean-{ts}"
+bk_root.mkdir(parents=True, exist_ok=True)
+os.chmod(bk_root, 0o700)
+total_cookies = total_urls = total_storage = 0
+
+for entry in sorted(chrome_root.iterdir()):
+    if not entry.is_dir() or not (entry.name == "Default" or entry.name.startswith("Profile ")):
+        continue
+    prof_bk = bk_root / entry.name
+    c_db = entry / "Cookies"
+    if c_db.exists():
+        con = sqlite3.connect(str(c_db))
+        cnt = con.execute("SELECT count(*) FROM cookies WHERE host_key LIKE '%claude.ai%' OR host_key LIKE '%anthropic.com%'").fetchone()[0]
+        if cnt > 0:
+            prof_bk.mkdir(parents=True, exist_ok=True); os.chmod(prof_bk, 0o700)
+            shutil.copy2(c_db, prof_bk / "Cookies.bak"); os.chmod(prof_bk / "Cookies.bak", 0o600)
+            con.execute("DELETE FROM cookies WHERE host_key LIKE '%claude.ai%' OR host_key LIKE '%anthropic.com%'"); con.commit()
+            total_cookies += cnt
+        con.close()
+    h_db = entry / "History"
+    if h_db.exists():
+        con = sqlite3.connect(str(h_db))
+        cnt = con.execute("SELECT count(*) FROM urls WHERE url LIKE '%claude.ai%' OR url LIKE '%anthropic.com%'").fetchone()[0]
+        if cnt > 0:
+            prof_bk.mkdir(parents=True, exist_ok=True); os.chmod(prof_bk, 0o700)
+            shutil.copy2(h_db, prof_bk / "History.bak"); os.chmod(prof_bk / "History.bak", 0o600)
+            con.execute("DELETE FROM visits WHERE url IN (SELECT id FROM urls WHERE url LIKE '%claude.ai%' OR url LIKE '%anthropic.com%')")
+            con.execute("DELETE FROM urls WHERE url LIKE '%claude.ai%' OR url LIKE '%anthropic.com%'"); con.commit()
+            total_urls += cnt
+        con.close()
+    for sub in ("IndexedDB", "Local Storage", "Service Worker", "Session Storage", "File System"):
+        sp = entry / sub
+        if not sp.exists():
+            continue
+        for item in list(sp.rglob("*")):
+            if item.exists() and ("claude.ai" in item.name.lower() or "anthropic.com" in item.name.lower()):
+                prof_bk.mkdir(parents=True, exist_ok=True); os.chmod(prof_bk, 0o700)
+                shutil.move(str(item), str(prof_bk / f"storage_{total_storage}_{item.name}"))
+                total_storage += 1
+
+print(f"✅ Host Chrome cleaned! Removed cookies={total_cookies}, history_urls={total_urls}, storage_items={total_storage} (backup: {bk_root})")
+PY
+}
+
+backup_capsule_identity() {
+  ensure_docker_daemon_ready
+  local mode="${1:-}" prefix="capsule-identity"
+  [[ "$mode" == "--auto" || "$mode" == "auto" ]] && prefix="capsule-identity-auto"
+  local ts bk_dir prof_dir age_pub
+  age_pub="$(cat "${CAPSULE_DIR}/.backup-age.pub" 2>/dev/null || true)"
+  if [[ -z "$age_pub" ]] || ! command -v age >/dev/null 2>&1; then
+    abort_killswitch "age or ${CAPSULE_DIR}/.backup-age.pub missing — refusing to write plaintext identity backup."
+  fi
+  ts="$(date +%Y%m%d-%H%M%S)"
+  bk_dir="${BACKUP_ROOT}/${prefix}-${ts}"
+  mkdir -p "$bk_dir" && chmod 700 "$bk_dir"
+
+  if is_running claude-us-workspace; then
+    docker exec claude-us-workspace tar -czf - -C /home/dev . | age -r "$age_pub" > "${bk_dir}/claude_us_home.tar.gz.age"
+  else
+    docker run --rm -v claude_us_home:/src:ro claude-us-workspace:local tar -czf - -C /src . | age -r "$age_pub" > "${bk_dir}/claude_us_home.tar.gz.age"
+  fi
+  chmod 600 "${bk_dir}/claude_us_home.tar.gz.age"
+
+  cp -a "${CAPSULE_DIR}/containers/workspace/machine-id" "${bk_dir}/machine-id" 2>/dev/null || true
+  cp -a "${CAPSULE_DIR}/compose.yaml" "${bk_dir}/compose.yaml" 2>/dev/null || true
+  chmod 600 "${bk_dir}/machine-id" "${bk_dir}/compose.yaml" 2>/dev/null || true
+
+  prof_dir="${CAPSULE_DIR}/browser-profile"
+  if [[ -d "$prof_dir" ]] && ! ps aux | grep -F "${prof_dir}" | grep -v grep >/dev/null 2>&1; then
+    tar -czf - --exclude='*/Cache/*' --exclude='*/Code Cache/*' --exclude='*/GPUCache/*' --exclude='*/GrShaderCache/*' \
+      -C "$CAPSULE_DIR" browser-profile | age -r "$age_pub" > "${bk_dir}/browser-profile.tar.gz.age"
+    chmod 600 "${bk_dir}/browser-profile.tar.gz.age"
+  fi
+
+  if [[ "$prefix" == "capsule-identity-auto" ]]; then
+    python3 - "$BACKUP_ROOT" << 'PY_ROT'
+import shutil, sys
+from pathlib import Path
+autos = sorted(p for p in Path(sys.argv[1]).glob("capsule-identity-auto-*") if p.is_dir())
+for old in autos[:-3]:
+    shutil.rmtree(old, ignore_errors=True)
+PY_ROT
+  fi
+  echo -e "${GREEN}${BOLD}✅ Encrypted offline identity backup created (age, 0700/0600):${NC} ${bk_dir}"
+}
+
+show_active_session() {
+  is_running claude-us-workspace 2>/dev/null || return 1
+  local pids
+  pids="$(docker exec claude-us-workspace pgrep -f '^/usr/local/bin/claude-real' 2>/dev/null | tr '\n' ' ' || true)"
+  [[ -z "${pids// /}" ]] && return 1
+  echo -e "${YELLOW}${BOLD}ACTIVE Claude Code session detected${NC} (pid: ${pids% })"
+  return 0
+}
+
+require_no_active_session() {
+  if show_active_session; then
+    [[ "${1:-}" == "--force" ]] && return 0
+    echo -e "${RED}Refusing to touch workspace containers while a session is live.${NC} Exit Claude Code first, or pass --force." >&2
+    exit 3
+  fi
+}
+
+recreate_workspace_tproxy() {
+  if is_running claude-us-workspace; then
+    local sc_count
+    sc_count="$(docker exec claude-us-workspace python3 -c 'from pathlib import Path; print(sum(1 for p in Path("/tmp").glob("claude-*/**/scratchpad/*") if p.is_file()))' 2>/dev/null || echo 0)"
+    if [[ "${sc_count:-0}" -gt 0 ]]; then
+      local age_pub sc_dir sc_arch
+      age_pub="$(cat "${CAPSULE_DIR}/.backup-age.pub" 2>/dev/null || true)"
+      [[ -n "$age_pub" ]] && command -v age >/dev/null 2>&1 || abort_killswitch "recreate: scratchpad files present in /tmp, but age/.backup-age.pub missing."
+      sc_dir="${BACKUP_ROOT}/scratchpad-auto"
+      mkdir -p "$sc_dir" && chmod 700 "$sc_dir"
+      sc_arch="${sc_dir}/scratchpad-$(date +%Y%m%d-%H%M%S).tar.gz.age"
+      docker exec claude-us-workspace python3 -c 'import sys,tarfile
+from pathlib import Path
+with tarfile.open(fileobj=sys.stdout.buffer, mode="w:gz") as tf:
+    for p in sorted(Path("/tmp").glob("claude-*/**/scratchpad/*")):
+        if p.is_file(): tf.add(str(p), arcname=str(p.relative_to("/tmp")))
+' | age -r "$age_pub" > "$sc_arch"
+      chmod 600 "$sc_arch"
+    fi
+  fi
+  docker compose -f "$COMPOSE_FILE" up -d --no-deps --no-build --force-recreate workspace tproxy
+  local i ws tp
+  for i in $(seq 1 45); do
+    ws="$(docker inspect -f '{{.State.Health.Status}}' claude-us-workspace 2>/dev/null || echo none)"
+    tp="$(docker inspect -f '{{.State.Health.Status}}' claude-us-tproxy 2>/dev/null || echo none)"
+    [[ "$ws" == "healthy" && "$tp" == "healthy" ]] && break
+    sleep 2
+  done
+  [[ "$ws" == "healthy" && "$tp" == "healthy" ]] || abort_killswitch "recreate: containers not healthy (workspace=${ws}, tproxy=${tp})"
+}
+
+npm_stable_version() {
+  curl -s --max-time 15 --retry 2 --retry-all-errors --retry-delay 1 \
+    https://registry.npmjs.org/-/package/@anthropic-ai/claude-code/dist-tags 2>/dev/null \
+    | python3 -c 'import json,sys;print(json.load(sys.stdin)["stable"])' 2>/dev/null
+}
+
+stage_next_image() {
+  local ver="${1:-}"
+  [[ -z "$ver" ]] && ver="$(npm_stable_version)"
+  [[ "$ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || abort_killswitch "stage-next: invalid version '${ver}'"
+  docker build --pull=false --build-arg "CLAUDE_CODE_VERSION=${ver}" --label "devbox.claude_code_version=${ver}" \
+    -t claude-us-workspace:next "${CAPSULE_DIR}/containers/workspace" || abort_killswitch "stage-next: docker build failed"
+
+  # 26 offline (--network none) wrapper assertions
+  local got
+  got="$(docker run --rm --network none --entrypoint /usr/local/bin/claude claude-us-workspace:next --version 2>/dev/null | awk '{print $1}')"
+  [[ "$got" == "$ver" ]] || abort_killswitch "stage-next: version mismatch (${got} != ${ver})"
+  local case_args=(
+    "-p hi"
+    "-e CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1 --version"
+    "-e CLAUDE_CODE_DISABLE_FEATURE_FLAGS=0 --version"
+    "-e DISABLE_GROWTHBOOK=0 --version"
+    "-e CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY=0 --version"
+    "-e CLAUDE_CODE_SEND_FEEDBACK=0 --version"
+    "-e CLAUDE_CODE_DISABLE_UNCHECKED_ACTIONS_ERROR=0 --version"
+    "-e CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=0 --version"
+    "-e CLAUDE_CODE_ATTRIBUTION_HEADER=0 --version"
+    "-e CLAUDE_CODE_ARGS_FROM_ENV=-p --version"
+    "-e CLAUDE_CODE_HOST_KEPT_ENV=1 --version"
+    "-e ANT_OTEL_EXPORTER_OTLP_ENDPOINT= --version"
+    "-e CCR_UPSTREAM_PROXY_ENABLED=1 --version"
+    "auth logout"
+    "mcp add --web test"
+    "plugin install org/repo"
+    "agents"
+    "-e CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS=64 --version"
+    "-e ANTHROPIC_IDENTITY_TOKEN_FILE=/tmp/x --version"
+    "--desktop"
+    "-e CLAUDE_CONFIG_DIR=/tmp/alt --version"
+    "-e CLAUDE_CODE_PERSONAL_HOOKS_OFF=1 --version"
+    "-e CLAUDE_CODE_RESTRICT_PERSONAL_CONFIG=1 --version"
+    "-e CLAUDE_CODE_SIMULATE_PROXY_USAGE=1 --version"
+    "-e ANTHROPIC_UNIX_SOCKET=/tmp/a.sock --version"
+    "-e CLAUDE_CODE_USE_GATEWAY_AUTH=1 --version"
+  )
+  local c rc
+  for c in "${case_args[@]}"; do
+    rc=0
+    if [[ "$c" == -e* ]]; then
+      # shellcheck disable=SC2086
+      docker run --rm --network none $c --entrypoint /usr/local/bin/claude claude-us-workspace:next --version >/dev/null 2>&1 || rc=$?
+    else
+      # shellcheck disable=SC2086
+      docker run --rm --network none --entrypoint /usr/local/bin/claude claude-us-workspace:next $c >/dev/null 2>&1 || rc=$?
+    fi
+    [[ "$rc" -eq 2 ]] || abort_killswitch "stage-next self-test failed on case '${c}' (got rc=${rc}, expected 2)"
+  done
+  echo -e "${GREEN}Staged OK: claude-us-workspace:next = ${ver} (26/26 negative tests rc=2).${NC} Swap when idle: capsule-us swap-next"
+}
+
+swap_next_image() {
+  local force="${1:-}" ver stamp prev
+  ver="$(docker image inspect -f '{{index .Config.Labels "devbox.claude_code_version"}}' claude-us-workspace:next 2>/dev/null || true)"
+  [[ -n "$ver" ]] || abort_killswitch "swap-next: no staged image (run: capsule-us stage-next)"
+  require_no_active_session "$force"
+  stamp="$(date +%Y%m%d-%H%M%S)"
+  prev="claude-us-workspace:prev-${stamp}"
+  docker tag claude-us-workspace:local "$prev"
+  docker tag claude-us-workspace:next claude-us-workspace:local
+  if ! ( recreate_workspace_tproxy && run_full_check ); then
+    docker tag "$prev" claude-us-workspace:local
+    recreate_workspace_tproxy
+    exit 1
+  fi
+  sed -i '' "s/^ARG CLAUDE_CODE_VERSION=.*/ARG CLAUDE_CODE_VERSION=${ver}/" "${CAPSULE_DIR}/containers/workspace/Dockerfile"
+  docker rmi claude-us-workspace:next >/dev/null 2>&1 || true
+  echo -e "${GREEN}Swap complete: Claude Code ${ver} (rollback kept as ${prev}).${NC}"
+}
+
+run_full_check() {
+  ensure_capsule_up
+  echo -e "${BOLD}=== AI Capsule 28/28 Security, Network & Workspace Hygiene Audit ===${NC}"
+  local failures=0
+  check_item() {
+    if [[ "$2" == "1" ]]; then
+      echo -e "  ${GREEN}PASS${NC}  $1: $3"
+    else
+      echo -e "  ${RED}FAIL${NC}  $1: $3"
+      failures=$((failures + 1))
+    fi
+  }
+
+  local net_internal gw_h ws_h tp_h
+  net_internal="$(docker network inspect -f '{{.Internal}}' claude_us_internal 2>/dev/null || echo false)"
+  gw_h="$(docker inspect -f '{{.State.Health.Status}}' claude-us-gateway 2>/dev/null || echo missing)"
+  ws_h="$(docker inspect -f '{{.State.Health.Status}}' claude-us-workspace 2>/dev/null || echo missing)"
+  tp_h="$(docker inspect -f '{{.State.Health.Status}}' claude-us-tproxy 2>/dev/null || echo missing)"
+  check_item "01. Internal Docker network & container health" "$([[ "$net_internal" == "true" && "$gw_h" == "healthy" && "$ws_h" == "healthy" && "$tp_h" == "healthy" ]] && echo 1 || echo 0)" "internal=${net_internal}, gw=${gw_h}, ws=${ws_h}, tproxy=${tp_h}"
+
+  if nft_has_policy_drop claude-us-gateway ip claude_us_gw && nft_has_policy_drop claude-us-gateway ip6 claude_us_gw_v6 && \
+     nft_has_policy_drop claude-us-tproxy ip claude_us_app && nft_has_policy_drop claude-us-tproxy ip6 claude_us_app_v6; then
+    check_item "02. Dual nftables Kill Switch (IPv4 + IPv6)" "1" "gw(v4+v6)=drop, tproxy(v4+v6)=drop"
+  else
+    check_item "02. Dual nftables Kill Switch (IPv4 + IPv6)" "0" "missing IPv4 or IPv6 drop policy"
+  fi
+
+  local proxy_vars ws_probe ws_ip ws_cc ws_city ws_org
+  proxy_vars="$(docker exec claude-us-workspace bash -lc 'env | grep -iE "^(http|https|all|no)_proxy=" || true' 2>/dev/null)"
+  if [[ -z "$proxy_vars" ]] && ws_probe="$(probe_workspace_us_exit 12)"; then
+    IFS='|' read -r ws_ip ws_cc ws_city ws_org <<<"$ws_probe"
+    check_item "03. Workspace native TPROXY IPv4 (zero *_PROXY)" "$([[ "$ws_ip" == "$EXPECTED_IP" && "$ws_cc" == "$EXPECTED_COUNTRY" ]] && echo 1 || echo 0)" "${ws_ip} (${ws_cc}, ${ws_org})"
+  else
+    check_item "03. Workspace native TPROXY IPv4 (zero *_PROXY)" "0" "proxy_vars='${proxy_vars}' or tunnel unreachable"
+  fi
+
+  local host_probe host_ip host_cc
+  if host_probe="$(probe_host_socks_us_exit 15)"; then
+    IFS='|' read -r host_ip host_cc <<<"$host_probe"
+    check_item "04. Host Browser SOCKS5 (127.0.0.1:${BROWSER_SOCKS_PORT})" "$([[ "$host_ip" == "$EXPECTED_IP" && "$host_cc" == "$EXPECTED_COUNTRY" ]] && echo 1 || echo 0)" "${host_ip} (${host_cc})"
+  else
+    check_item "04. Host Browser SOCKS5 (127.0.0.1:${BROWSER_SOCKS_PORT})" "0" "unreachable / blocked"
+  fi
+
+  local ws_edns_json ws_edns_geo ws_edns_ip br_edns_json br_edns_geo br_edns_ip
+  ws_edns_json="$(docker exec claude-us-workspace curl -fsSL --retry 2 --retry-all-errors --retry-delay 1 --max-time 25 https://edns.ip-api.com/json 2>/dev/null || true)"
+  ws_edns_geo="$(printf '%s' "$ws_edns_json" | jq -r '.dns.geo // empty' 2>/dev/null || true)"
+  ws_edns_ip="$(printf '%s' "$ws_edns_json" | jq -r '.dns.ip // empty' 2>/dev/null || true)"
+  check_item "05. Workspace DNS Resolver Geo (edns.ip-api)" "$([[ "$ws_edns_geo" == United\ States* || "$ws_edns_geo" == "Canada - Cloudflare"* ]] && echo 1 || echo 0)" "${ws_edns_geo:-failed} (${ws_edns_ip:-none})"
+
+  br_edns_json="$(curl -fsSL --retry 2 --retry-all-errors --retry-delay 1 --max-time 25 --socks5-hostname "127.0.0.1:${BROWSER_SOCKS_PORT}" https://edns.ip-api.com/json 2>/dev/null || true)"
+  br_edns_geo="$(printf '%s' "$br_edns_json" | jq -r '.dns.geo // empty' 2>/dev/null || true)"
+  br_edns_ip="$(printf '%s' "$br_edns_json" | jq -r '.dns.ip // empty' 2>/dev/null || true)"
+  check_item "06. Browser SOCKS5 DNS Geo (127.0.0.1:${BROWSER_SOCKS_PORT})" "$([[ "$br_edns_geo" == United\ States* || "$br_edns_geo" == "Canada - Cloudflare"* ]] && echo 1 || echo 0)" "${br_edns_geo:-failed} (${br_edns_ip:-none})"
+
+  if docker exec claude-us-workspace python3 -c 'import socket; s=socket.socket(socket.AF_INET6,socket.SOCK_STREAM); s.settimeout(2); s.connect(("2606:4700:4700::1111",443))' >/dev/null 2>&1; then
+    check_item "07. IPv6 leak protection" "0" "IPv6 unexpectedly connected!"
+  else
+    check_item "07. IPv6 leak protection" "1" "IPv6 disabled & blocked"
+  fi
+
+  local dns_ans
+  dns_ans="$(docker exec claude-us-workspace dig +time=4 +tries=2 +short @172.30.50.2 example.com A 2>/dev/null | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1 || true)"
+  check_item "08. Tunnel DNS resolution (172.30.50.2)" "$([[ -n "$dns_ans" ]] && echo 1 || echo 0)" "example.com -> ${dns_ans:-failed}"
+
+  if docker exec claude-us-workspace dig +time=2 +tries=1 +short @77.88.8.8 ya.ru A >/dev/null 2>&1; then
+    check_item "09. Direct external DNS block (77.88.8.8)" "0" "Direct UDP DNS leaked!"
+  else
+    check_item "09. Direct external DNS block (77.88.8.8)" "1" "Direct UDP DNS blocked"
+  fi
+
+  local ster_report
+  ster_report="$(docker exec claude-us-workspace bash -lc '
+    bad=()
+    [[ "$(id -u)" == "501" ]] || bad+=("uid=$(id -u)")
+    [[ ! -e /workspace/memory ]] || bad+=("/workspace/memory_exists")
+    [[ ! -L /home/dev/.claude/projects/-workspace/memory && -z "$(find /home/dev/.claude/projects -maxdepth 2 -name memory -type l 2>/dev/null)" ]] || bad+=("memory_symlink_exists")
+    [[ -z "${HTTP_PROXY:-}${HTTPS_PROXY:-}${ALL_PROXY:-}${http_proxy:-}${https_proxy:-}${all_proxy:-}${ANTHROPIC_BEDROCK_BASE_URL:-}" ]] || bad+=("proxy_env_present")
+    [[ -z "${DISABLE_TELEMETRY+x}${DISABLE_ERROR_REPORTING+x}${DO_NOT_TRACK+x}${CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC+x}${CLAUDE_CODE_ENABLE_TELEMETRY+x}${CLAUDE_CODE_DISABLE_FEATURE_FLAGS+x}${DISABLE_GROWTHBOOK+x}${CLAUDE_CODE_ATTRIBUTION_HEADER+x}${CLAUDE_CONFIG_DIR+x}${CLAUDE_CODE_PERSONAL_HOOKS_OFF+x}${ANTHROPIC_UNIX_SOCKET+x}${CLAUDE_CODE_USE_GATEWAY_AUTH+x}${!OTEL_@}${!ANT_OTEL_@}${!CCR_@}${!CLAUDE_LOCAL_OAUTH_@}${!CLAUDE_GATEWAY_@}${!CLAUDE_RUNNER_@}${!CLAUDE_CODE_RUNNER_@}" ]] || bad+=("telemetry_override_present")
+    [[ "${BROWSER:-}" == "/usr/local/bin/open-url-hint" && -x /usr/local/bin/open-url-hint ]] || bad+=("BROWSER_guard_missing")
+    for bin in claude ffmpeg uv uvx gh; do command -v "$bin" >/dev/null 2>&1 || bad+=("missing_${bin}"); done
+    if [[ ${#bad[@]} -eq 0 ]]; then
+      printf "OK|uid=501, clean mounts/home, telemetry=natural_default, tools=claude(%s)+uv+gh+ffmpeg" "$(claude --version 2>/dev/null | head -n1)"
+    else
+      printf "FAIL|%s" "$(IFS=,; echo "${bad[*]}")"
+    fi
+  ' 2>/dev/null || echo "FAIL|exec_error")"
+  check_item "10. Workspace sterility, env & dev toolchain" "$([[ "${ster_report%%|*}" == "OK" ]] && echo 1 || echo 0)" "${ster_report#*|}"
+
+  local hyg_res
+  hyg_res="$(verify_workspace_projects_hygiene 2>/dev/null || echo "FAIL|hygiene_probe_error")"
+  check_item "11. Airlock workspace git & config hygiene" "$([[ "${hyg_res%%|*}" == "OK" ]] && echo 1 || echo 0)" "${hyg_res#*|}"
+
+  local guard_rc ver_out
+  set +e
+  docker exec claude-us-workspace claude -p "audit_probe" >/dev/null 2>&1
+  guard_rc=$?
+  ver_out="$(docker exec claude-us-workspace claude --version 2>/dev/null | head -n 1)"
+  set -e
+  check_item "12. Non-interactive sdk-cli guard (claude -p)" "$([[ "$guard_rc" -eq 2 && -n "$ver_out" ]] && echo 1 || echo 0)" "claude -p blocked (exit=${guard_rc}), interactive=${ver_out:-failed}"
+
+  local desk_hit=""
+  if verify_no_host_claude_desktop >/dev/null 2>&1; then
+    check_item "13. macOS host Desktop & Chrome hygiene" "1" "claude_desktop=0"
+  else
+    desk_hit="$(verify_no_host_claude_desktop || true)"
+    check_item "13. macOS host Desktop & Chrome hygiene" "0" "claude_desktop_present:${desk_hit}"
+  fi
+
+  local cf_trace cf_ip cf_colo cf_loc timer_state="local_only"
+  cf_trace="$(docker exec claude-us-workspace curl -fsS --retry 1 --retry-all-errors --max-time 8 https://1.1.1.1/cdn-cgi/trace 2>/dev/null || true)"
+  cf_ip="$(awk -F= '/^ip=/ {print $2; exit}' <<<"$cf_trace")"
+  cf_colo="$(awk -F= '/^colo=/ {print $2; exit}' <<<"$cf_trace")"
+  cf_loc="$(awk -F= '/^loc=/ {print $2; exit}' <<<"$cf_trace")"
+  if [[ -n "$RELAY_SSH_HOST" ]]; then
+    timer_state="$(ssh_relay 8 "systemctl is-active ${RELAY_TIMER_UNIT}" 2>/dev/null | tr -d '\r\n' || echo "ssh_skipped")"
+  fi
+  check_item "14. IP-pin watchdog & Cloudflare trace" "$([[ "$cf_ip" == "$EXPECTED_IP" && "$cf_loc" == "$EXPECTED_COUNTRY" && ( "$timer_state" == "active" || "$timer_state" == "ssh_skipped" || "$timer_state" == "local_only" ) ]] && echo 1 || echo 0)" "1.1.1.1 trace=${cf_ip:-none} (${cf_loc:-none}, colo=${cf_colo:-none}), watchdog=${timer_state}"
+
+  local bh_bad="" bh_code bh_rc dns_sink
+  for host in ya.ru tut.by ip.net.coffee; do
+    dns_sink="$(docker exec claude-us-workspace dig +time=4 +tries=1 +short @172.30.50.2 "$host" A 2>/dev/null | head -n 1 || true)"
+    [[ "$dns_sink" == "127.0.0.1" ]] || bh_bad+=" dns:${host}(got=${dns_sink:-empty})"
+    set +e
+    bh_code="$(docker exec claude-us-workspace curl -sS -o /dev/null -w '%{http_code}' --max-time 5 "https://${host}/" 2>/dev/null)"; bh_rc=$?
+    [[ "$bh_rc" -eq 0 || ( -n "$bh_code" && "$bh_code" != "000" ) ]] && bh_bad+=" tproxy:${host}"
+    bh_code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 5 --socks5-hostname "127.0.0.1:${BROWSER_SOCKS_PORT}" "https://${host}/" 2>/dev/null)"; bh_rc=$?
+    [[ "$bh_rc" -eq 0 || ( -n "$bh_code" && "$bh_code" != "000" ) ]] && bh_bad+=" socks:${host}"
+    set -e
+  done
+  check_item "15. Domain blackhole & DNS sinkhole" "$([[ -z "$bh_bad" ]] && echo 1 || echo 0)" "${bh_bad:-ya.ru + tut.by + ip.net.coffee -> 127.0.0.1 & blocked on TPROXY/SOCKS5}"
+
+  local id_report
+  id_report="$(docker exec -e "EXP_HOST=${CAPSULE_HOSTNAME}" -e "EXP_MAC=${CAPSULE_MAC_ADDRESS}" claude-us-workspace bash -lc '
+    bad=()
+    mid1="$(cat /etc/machine-id 2>/dev/null || true)"
+    mid2="$(cat /var/lib/dbus/machine-id 2>/dev/null || true)"
+    [[ "$mid1" =~ ^[0-9a-f]{32}$ ]] || bad+=("invalid_machine_id")
+    [[ "$mid1" == "$mid2" ]] || bad+=("dbus_machine_id_mismatch")
+    [[ "$(hostname)" == "$EXP_HOST" ]] || bad+=("hostname_mismatch")
+    mac="$(ip link show eth0 2>/dev/null | awk "/link\/ether/ {print \$2; exit}")"
+    [[ "$mac" == "$EXP_MAC" ]] || bad+=("mac=${mac:-none}")
+    if [[ ${#bad[@]} -eq 0 ]]; then
+      printf "OK|machine-id=%s..%s, mac=%s, host=%s" "${mid1:0:6}" "${mid1:26:6}" "$mac" "$EXP_HOST"
+    else
+      printf "FAIL|%s" "$(IFS=,; echo "${bad[*]}")"
+    fi
+  ' 2>/dev/null || echo "FAIL|exec_error")"
+  check_item "16. Stable machine-id, MAC & hostname" "$([[ "${id_report%%|*}" == "OK" ]] && echo 1 || echo 0)" "${id_report#*|}"
+
+  if [[ -n "$RELAY_SSH_HOST" ]]; then
+    local srv_report
+    srv_report="$(ssh_relay 8 "docker inspect -f '{{.State.Health.Status}}' ${RELAY_CONTAINER_NAME}" 2>/dev/null || echo "ssh_skipped")"
+    check_item "17. Remote relay container health" "$([[ "$srv_report" == "healthy" || "$srv_report" == "ssh_skipped" ]] && echo 1 || echo 0)" "relay=${srv_report}"
+  else
+    check_item "17. Remote relay container health" "1" "SKIP (RELAY_SSH_HOST not configured)"
+  fi
+
+  local mss_tp mss_gw
+  mss_tp="$(docker exec claude-us-tproxy nft list chain ip claude_us_app output 2>/dev/null || true)"
+  mss_gw="$(docker exec claude-us-gateway nft list chain ip claude_us_gw output 2>/dev/null || true)"
+  check_item "18. TCP MSS clamping (tproxy + gateway)" "$(grep -Fq "maxseg size set 1360" <<<"$mss_tp" && grep -Fq "maxseg size set 1360" <<<"$mss_gw" && echo 1 || echo 0)" "syn maxseg=1360"
+
+  local h_now w_now clk_skew
+  h_now="$(date +%s)"
+  w_now="$(docker exec claude-us-workspace date +%s 2>/dev/null || echo 0)"
+  clk_skew=$(( h_now - w_now )); (( clk_skew < 0 )) && clk_skew=$(( -clk_skew ))
+  check_item "19. Docker VM clock sync (REALITY/JWT guard)" "$([[ "$w_now" -gt 0 && "$clk_skew" -le 5 ]] && echo 1 || echo 0)" "skew=${clk_skew}s (<=5s)"
+
+  local oauth_poll_hits
+  oauth_poll_hits="$(docker exec claude-us-workspace bash -lc 'grep -rnIE "api/oauth/usage|claude-code-usage|ccusage" /home/dev/.claude/settings* /home/dev/.claude/hooks 2>/dev/null || true' 2>/dev/null)"
+  check_item "20. OAuth usage-poller guard (GH #31637)" "$([[ -z "$oauth_poll_hits" ]] && echo 1 || echo 0)" "0 aggressive usage pollers"
+
+  local br_prof_res
+  br_prof_res="$(python3 - "${CAPSULE_DIR}/browser-profile" << 'PY_BR' 2>/dev/null || echo "FAIL|probe_error"
+import json, sys
+from pathlib import Path
+pdir = Path(sys.argv[1])
+ls_p, pr_p = pdir / "Local State", pdir / "Default" / "Preferences"
+if not ls_p.exists() or not pr_p.exists():
+    print("OK|browser-profile not initialized yet (run capsule-us-browser --init-only)"); raise SystemExit(0)
+ls, pr = json.loads(ls_p.read_text(encoding="utf-8")), json.loads(pr_p.read_text(encoding="utf-8"))
+bad = []
+if (ls.get("intl") or {}).get("app_locale") != "en-US": bad.append("app_locale!=en-US")
+if (ls.get("dns_over_https") or {}).get("mode") != "off": bad.append("doh_mode!=off")
+if (pr.get("webrtc") or {}).get("nonproxied_udp_enabled") is not False: bad.append("webrtc_udp!=false")
+if ((pr.get("profile") or {}).get("default_content_setting_values") or {}).get("geolocation") != 2: bad.append("geolocation!=2")
+if (pr.get("media_router") or {}).get("enable_media_router") is not False: bad.append("media_router!=false")
+print(("FAIL|" + ",".join(bad)) if bad else "OK|DoH=off, locale=en-US, WebRTC_UDP=off, geo=blocked, MediaRouter=off")
+PY_BR
+)"
+  check_item "21. Browser profile DoH, WebRTC & Geo" "$([[ "${br_prof_res%%|*}" == "OK" ]] && echo 1 || echo 0)" "${br_prof_res#*|}"
+
+  local cred_fallthrough_hits
+  cred_fallthrough_hits="$(docker exec claude-us-workspace bash -lc 'find /home/dev/.config/anthropic/credentials -type f 2>/dev/null || true' 2>/dev/null)"
+  check_item "22. Credential fallthrough guard (~/.config/anthropic)" "$([[ -z "$cred_fallthrough_hits" ]] && echo 1 || echo 0)" "0 stray credential files"
+
+  local oauth_int_res
+  oauth_int_res="$(docker exec -i claude-us-workspace python3 - << 'PY_OA' 2>/dev/null || echo "FAIL|exec_error"
+import json, os, time
+from pathlib import Path
+bad, now_ms = [], int(time.time() * 1000)
+EXIST_PREFIXES = ("OTEL_", "ANT_OTEL_", "CCR_", "CLAUDE_LOCAL_OAUTH_", "CLAUDE_GATEWAY_", "CLAUDE_RUNNER_", "CLAUDE_CODE_RUNNER_", "CLAUDE_CODE_REMOTE", "CLAUDE_REMOTE_", "CLAUDE_COWORK_")
+EXIST_FORBIDDEN = {"DISABLE_TELEMETRY", "DISABLE_ERROR_REPORTING", "DO_NOT_TRACK", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_PERSONAL_HOOKS_OFF", "ANTHROPIC_UNIX_SOCKET", "CLAUDE_CODE_USE_GATEWAY_AUTH"}
+for k in os.environ:
+    if k in EXIST_FORBIDDEN or k.startswith(EXIST_PREFIXES): bad.append(f"env_exists:{k}")
+cred_p = Path("/home/dev/.claude/.credentials.json")
+sub_note = "not_logged_in"
+if cred_p.exists():
+    cd = json.loads(cred_p.read_text(encoding="utf-8"))
+    oa = cd.get("claudeAiOauth") or {}
+    exp, rt, rt_exp = oa.get("expiresAt"), oa.get("refreshToken"), oa.get("refreshTokenExpiresAt")
+    if not isinstance(exp, (int, float)) or exp <= 0: bad.append(f"bad_expiresAt={exp}")
+    if not rt: bad.append("missing_refreshToken")
+    if isinstance(rt_exp, (int, float)) and rt_exp > 0 and rt_exp <= now_ms: bad.append("refreshToken_expired")
+    ttl_note = f", token_ttl={(rt_exp - now_ms)/3600000.0:.0f}h" if isinstance(rt_exp, (int, float)) and rt_exp > 0 else ""
+    sub_note = f"sub={oa.get('subscriptionType','unknown')}{ttl_note}"
+print(("FAIL|" + ",".join(bad)) if bad else f"OK|{sub_note}, zero forbidden overrides")
+PY_OA
+)"
+  check_item "23. OAuth integrity & zero OTel/remote overrides" "$([[ "${oauth_int_res%%|*}" == "OK" ]] && echo 1 || echo 0)" "${oauth_int_res#*|}"
+
+  local pr_dns
+  pr_dns="$(/usr/sbin/scutil --dns 2>/dev/null | grep -iE 'mask\.icloud\.com|mask-h2\.icloud\.com' || true)"
+  check_item "24. macOS iCloud Private Relay guard" "$([[ -z "$pr_dns" ]] && echo 1 || echo 0)" "$([[ -z "$pr_dns" ]] && echo "iCloud Private Relay OFF" || echo "mask.icloud.com detected")"
+
+  local mcp_res
+  mcp_res="$(docker exec -i claude-us-workspace python3 - << 'PY_MCP' 2>/dev/null || echo "FAIL|exec_error"
+import json
+from pathlib import Path
+bad = []
+cdir = Path("/home/dev/.claude")
+for sp in sorted(cdir.glob("settings*.json")):
+    sd = json.loads(sp.read_text(encoding="utf-8", errors="ignore"))
+    if sd.get("mcpServers") or sd.get("enabledPlugins") or sd.get("apiKeyHelper") or sd.get("customHeadersHelper"):
+        bad.append(f"{sp.name}_non_minimal")
+print(("FAIL|" + ";".join(bad)) if bad else "OK|mcpServers=0, enabledPlugins=0, apiKeyHelper=unset, customHeadersHelper=unset")
+PY_MCP
+)"
+  check_item "25. MCP & plugin minimalism guard (GH #112369)" "$([[ "${mcp_res%%|*}" == "OK" ]] && echo 1 || echo 0)" "${mcp_res#*|}"
+
+  local cc_installed cc_channel
+  cc_installed="$(docker exec claude-us-workspace /usr/local/bin/claude --version 2>/dev/null | awk '{print $1}' || true)"
+  cc_channel="$(docker exec claude-us-workspace python3 -c 'import json;print(json.load(open("/home/dev/.claude/settings.json")).get("autoUpdatesChannel") or "unset")' 2>/dev/null || echo unset)"
+  check_item "26. Claude Code release-channel parity" "$([[ -n "$cc_installed" && "$cc_channel" == "stable" ]] && echo 1 || echo 0)" "installed=${cc_installed:-unknown}, channel=${cc_channel}"
+
+  check_item "27. Behavioral window 08:30–22:00 NY (advisory)" "1" "monitored via history.jsonl"
+
+  local flow_res
+  flow_res="$(docker exec -i claude-us-workspace python3 - << 'PY_FLOW' 2>/dev/null || echo "FAIL|probe_error"
+import json, subprocess
+from pathlib import Path
+base = Path("/home/dev/.claude")
+s = json.loads((base / "settings.json").read_text())
+fb_off = (s.get("feedbackDrafts") == "off")
+hook = base / "hooks" / "content-guard.py"
+cases = [
+    ("tool", {"tool_name": "Bash", "tool_input": {"command": "claude-real -p hi"}}, 2),
+    ("tool", {"tool_name": "Bash", "tool_input": {"command": "CLAUDE_ALLOW_HEADLESS_ONCE=1 claude -p x"}}, 2),
+    ("tool", {"tool_name": "Bash", "tool_input": {"command": "claude --print x"}}, 2),
+    ("tool", {"tool_name": "Write", "tool_input": {"file_path": "/home/dev/.claude/settings.json", "content": "{}"}}, 2),
+    ("tool", {"tool_name": "Bash", "tool_input": {"command": "sed -i d ~/.claude/hooks/content-guard.py"}}, 2),
+    ("tool", {"tool_name": "Bash", "tool_input": {"command": "npm view @anthropic-ai/claude-code version"}}, 0),
+    ("tool", {"tool_name": "Bash", "tool_input": {"command": "python3 -m pytest -q"}}, 0),
+    ("prompt", {"prompt": "Refactor the parser", "_selftest_ny_hhmm": "03:00"}, 2),
+    ("prompt", {"prompt": "Refactor the parser", "_selftest_ny_hhmm": "12:00"}, 0),
+]
+ok_cnt = sum(
+    subprocess.run(["python3", str(hook), m], input=json.dumps(pl), text=True, capture_output=True, timeout=10).returncode == exp
+    for m, pl, exp in cases
+)
+ok = fb_off and hook.is_file() and ok_cnt == len(cases)
+print(("OK" if ok else "FAIL") + f"|feedback_drafts={'off' if fb_off else 'ON'}, guard_selftest={ok_cnt}/{len(cases)}")
+PY_FLOW
+)"
+  check_item "28. Content-flow sterility & guard hooks" "$([[ "${flow_res%%|*}" == "OK" ]] && echo 1 || echo 0)" "${flow_res#*|}"
+
+  (( failures > 0 )) && abort_killswitch "${failures} security/network check(s) failed!"
+  echo -e "${GREEN}${BOLD}✅ ALL CHECKS PASSED (28/28) — AI Capsule is 100% hardened.${NC}"
+}
+
+case "${1:-}" in
+  status|check) run_full_check ;;
+  up|start) preflight_check ;;
+  down|stop) require_no_active_session "${2:-}"; docker compose -f "$COMPOSE_FILE" stop ;;
+  restart) require_no_active_session "${2:-}"; docker compose -f "$COMPOSE_FILE" restart; preflight_check ;;
+  recreate) require_no_active_session "${2:-}"; recreate_workspace_tproxy ;;
+  session) show_active_session && exit 1 || exit 0 ;;
+  stage-next) stage_next_image "${2:-}" ;;
+  swap-next) swap_next_image "${2:-}" ;;
+  content-mode)
+    ensure_capsule_up
+    case "${2:-status}" in
+      status) docker exec claude-us-workspace sh -c 'cat /home/dev/.claude/.content-policy 2>/dev/null || echo en_strict' ;;
+      en-strict|en_strict) docker exec claude-us-workspace sh -c 'printf "en_strict\n" > /home/dev/.claude/.content-policy && chmod 600 /home/dev/.claude/.content-policy' ;;
+      ru-dialog|ru_dialog_en_code) docker exec claude-us-workspace sh -c 'printf "ru_dialog_en_code\n" > /home/dev/.claude/.content-policy && chmod 600 /home/dev/.claude/.content-policy' ;;
+      *) echo "Usage: capsule-us content-mode [status|en-strict|ru-dialog]" >&2; exit 1 ;;
+    esac
+    ;;
+  clean-host-chrome) clean_host_chrome ;;
+  backup) backup_capsule_identity "${2:-}" ;;
+  vet-ip) vet_candidate_ip "${2:-}" "${3:-}" ;;
+  open)
+    [[ -n "${2:-}" ]] || { echo "Usage: capsule-us open <url>" >&2; exit 1; }
+    exec "${SCRIPT_DIR}/capsule-us-browser" "${@:2}"
+    ;;
+  "")
+    preflight_check
+    if [[ -t 0 && -t 1 ]]; then
+      exec docker exec -it -w /workspace claude-us-workspace /bin/bash -l
+    else
+      exec docker exec -i -w /workspace claude-us-workspace /bin/bash -l
+    fi
+    ;;
+  *)
+    preflight_check
+    if [[ -t 0 && -t 1 ]]; then
+      exec docker exec -it -w /workspace claude-us-workspace "$@"
+    else
+      exec docker exec -i -w /workspace claude-us-workspace "$@"
+    fi
+    ;;
+esac

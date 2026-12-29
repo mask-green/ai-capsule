@@ -1,0 +1,206 @@
+#!/usr/bin/env bash
+# AI Capsule — Sterile Isolated Chrome Launcher (Zero WebRTC/DNS/DoH/Locale Leak)
+set -euo pipefail
+
+export PATH="$HOME/.local/bin:/usr/local/bin:/opt/homebrew/bin:/Applications/Docker.app/Contents/Resources/bin:$PATH"
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+DEFAULT_CAPSULE_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+
+if [[ -f "${CAPSULE_CONFIG_FILE:-$HOME/.config/ai-capsule/config.env}" ]]; then
+  # shellcheck disable=SC1090
+  set -a; source "${CAPSULE_CONFIG_FILE:-$HOME/.config/ai-capsule/config.env}"; set +a
+elif [[ -f "${DEFAULT_CAPSULE_DIR}/.env" ]]; then
+  # shellcheck disable=SC1091
+  set -a; source "${DEFAULT_CAPSULE_DIR}/.env"; set +a
+fi
+
+CAPSULE_DIR="${CAPSULE_DIR:-$DEFAULT_CAPSULE_DIR}"
+PROJECTS_DIR="${PROJECTS_DIR:-${CAPSULE_DIR}/projects}"
+CHROME_BIN="${CHROME_BIN:-/Applications/Google Chrome.app/Contents/MacOS/Google Chrome}"
+DEFAULT_PROFILE_DIR="${CAPSULE_DIR}/browser-profile"
+PROXY_HOST="127.0.0.1"
+PROXY_PORT="${BROWSER_SOCKS_PORT:-18085}"
+EXPECTED_IP="${EXPECTED_IP:-198.51.100.42}"
+EXPECTED_COUNTRY="${EXPECTED_COUNTRY:-US}"
+
+RED=$'\033[0;31m'
+GREEN=$'\033[0;32m'
+CYAN=$'\033[0;36m'
+BOLD=$'\033[1m'
+NC=$'\033[0m'
+
+abort_launch() {
+  echo -e "${RED}${BOLD}⛔ BROWSER KILL SWITCH: $1${NC}" >&2
+  exit 1
+}
+
+[[ -x "$CHROME_BIN" ]] || abort_launch "Google Chrome binary not found at: $CHROME_BIN"
+
+PROFILE_DIR="${CAPSULE_BROWSER_PROFILE:-$DEFAULT_PROFILE_DIR}"
+EXPLICIT_PROFILE_DIR=0
+HEADLESS_MODE=0
+INIT_ONLY=0
+SKIP_CAPSULE_UP=0
+URLS=()
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --self-test) HEADLESS_MODE=1; shift ;;
+    --init-only) INIT_ONLY=1; shift ;;
+    --skip-capsule-up) SKIP_CAPSULE_UP=1; shift ;;
+    --profile-dir=*) PROFILE_DIR="${1#*=}"; EXPLICIT_PROFILE_DIR=1; shift ;;
+    --proxy-port=*) PROXY_PORT="${1#*=}"; shift ;;
+    *) URLS+=("$1"); shift ;;
+  esac
+done
+
+SELFTEST_TMP_PROFILE=""
+if [[ "$HEADLESS_MODE" -eq 1 && "$EXPLICIT_PROFILE_DIR" -eq 0 ]]; then
+  SELFTEST_TMP_PROFILE="$(mktemp -d /tmp/capsule-browser-selftest.XXXXXX)"
+  chmod 700 "$SELFTEST_TMP_PROFILE"
+  PROFILE_DIR="$SELFTEST_TMP_PROFILE"
+  trap '[[ -n "$SELFTEST_TMP_PROFILE" ]] && rm -rf "$SELFTEST_TMP_PROFILE" 2>/dev/null || true' EXIT
+fi
+
+probe_socks_exit() {
+  local timeout_sec="${1:-15}" p_json ip cc city org trace_txt
+  p_json="$(curl -fsS --retry 2 --retry-all-errors --retry-delay 1 --max-time "$timeout_sec" --socks5-hostname "${PROXY_HOST}:${PROXY_PORT}" https://ipinfo.io/json 2>/dev/null || true)"
+  if [[ -n "$p_json" ]]; then
+    ip="$(printf '%s' "$p_json" | jq -r '.ip // empty' 2>/dev/null || true)"
+    cc="$(printf '%s' "$p_json" | jq -r '.country // empty' 2>/dev/null || true)"
+    city="$(printf '%s' "$p_json" | jq -r '.city // empty' 2>/dev/null || true)"
+    org="$(printf '%s' "$p_json" | jq -r '.org // empty' 2>/dev/null || true)"
+    [[ -n "$ip" && -n "$cc" ]] && { printf '%s|%s|%s|%s' "$ip" "$cc" "${city:-Ashburn}" "${org:-Residential ISP}"; return 0; }
+  fi
+  trace_txt="$(curl -fsS --retry 2 --retry-all-errors --retry-delay 1 --max-time "$timeout_sec" --socks5-hostname "${PROXY_HOST}:${PROXY_PORT}" https://1.1.1.1/cdn-cgi/trace 2>/dev/null || true)"
+  if [[ -n "$trace_txt" ]]; then
+    ip="$(awk -F= '/^ip=/ {print $2; exit}' <<<"$trace_txt")"
+    cc="$(awk -F= '/^loc=/ {print $2; exit}' <<<"$trace_txt")"
+    city="$(awk -F= '/^colo=/ {print $2; exit}' <<<"$trace_txt")"
+    [[ -n "$ip" && -n "$cc" ]] && { printf '%s|%s|%s|%s' "$ip" "$cc" "${city:-IAD}" "Cloudflare Trace"; return 0; }
+  fi
+  return 1
+}
+
+if [[ "$INIT_ONLY" -eq 0 ]]; then
+  PROBE_RESULT="$(probe_socks_exit 15 || true)"
+  if [[ -z "$PROBE_RESULT" && "$SKIP_CAPSULE_UP" -eq 0 ]]; then
+    "${SCRIPT_DIR}/capsule-us" up >/dev/null
+    PROBE_RESULT="$(probe_socks_exit 15 || true)"
+  fi
+  [[ -n "$PROBE_RESULT" ]] || abort_launch "Local SOCKS5 proxy (${PROXY_HOST}:${PROXY_PORT}) is unreachable!"
+  IFS='|' read -r ACTUAL_IP ACTUAL_CC ACTUAL_CITY ACTUAL_ORG <<<"$PROBE_RESULT"
+  if [[ "$ACTUAL_IP" != "$EXPECTED_IP" || "$ACTUAL_CC" != "$EXPECTED_COUNTRY" ]]; then
+    abort_launch "SOCKS5 IP mismatch (got '${ACTUAL_IP}' '${ACTUAL_CC}', expected '${EXPECTED_IP}' '${EXPECTED_COUNTRY}')!"
+  fi
+fi
+
+# Clean production flags (ZERO --remote-debugging-port and ZERO --enable-automation in GUI mode)
+CHROME_GUI_ARGS=(
+  "--user-data-dir=${PROFILE_DIR}"
+  "--proxy-server=socks5://${PROXY_HOST}:${PROXY_PORT}"
+  "--proxy-bypass-list=<-loopback>"
+  "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1"
+  "--lang=en-US"
+  "--accept-lang=en-US,en"
+  "--enforce-webrtc-ip-permission-check"
+  "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"
+  "--disable-quic"
+  "--disable-features=AsyncDns,DnsOverHttps,MediaRouter"
+  "--no-first-run"
+  "--no-default-browser-check"
+)
+
+mkdir -p "${PROFILE_DIR}/Default"
+chmod 700 "$PROFILE_DIR"
+
+python3 - "$PROFILE_DIR" "$PROJECTS_DIR" << 'PY'
+import json, os, sys
+from pathlib import Path
+
+profile_dir, dl_dir = Path(sys.argv[1]), sys.argv[2]
+default_dir = profile_dir / "Default"
+default_dir.mkdir(parents=True, exist_ok=True)
+os.chmod(profile_dir, 0o700)
+
+prefs_path = default_dir / "Preferences"
+prefs = json.loads(prefs_path.read_text(encoding="utf-8")) if prefs_path.exists() else {}
+prefs.setdefault("intl", {})["accept_languages"] = "en-US,en"
+prefs["intl"]["selected_languages"] = "en-US,en"
+prefs.setdefault("spellcheck", {})["dictionaries"] = ["en-US"]
+prefs["spellcheck"]["dictionary"] = "en-US"
+prefs.setdefault("webrtc", {})["ip_handling_policy"] = "disable_non_proxied_udp"
+prefs["webrtc"]["multiple_routes_enabled"] = False
+prefs["webrtc"]["nonproxied_udp_enabled"] = False
+prefs.setdefault("translate", {})["enabled"] = False
+prefs.setdefault("browser", {})["check_default_browser"] = False
+prefs.setdefault("profile", {}).setdefault("default_content_setting_values", {})["geolocation"] = 2
+prefs["profile"]["default_content_setting_values"]["notifications"] = 2
+prefs.setdefault("media_router", {})["enable_media_router"] = False
+prefs.setdefault("download", {})["default_directory"] = dl_dir
+prefs.setdefault("savefile", {})["default_directory"] = dl_dir
+
+tmp_p = default_dir / "Preferences.tmp"
+tmp_p.write_text(json.dumps(prefs, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+os.chmod(tmp_p, 0o600); tmp_p.replace(prefs_path)
+
+ls_path = profile_dir / "Local State"
+ls = json.loads(ls_path.read_text(encoding="utf-8")) if ls_path.exists() else {}
+ls.setdefault("intl", {})["app_locale"] = "en-US"
+ls.setdefault("dns_over_https", {})["mode"] = "off"
+ls["dns_over_https"]["templates"] = ""
+ls_tmp = profile_dir / "Local State.tmp"
+ls_tmp.write_text(json.dumps(ls, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+os.chmod(ls_tmp, 0o600); ls_tmp.replace(ls_path)
+PY
+
+if [[ "$INIT_ONLY" -eq 1 ]]; then
+  echo -e "${GREEN}${BOLD}✅ Sterile Chrome profile initialized:${NC} ${PROFILE_DIR}"
+  exit 0
+fi
+
+[[ ${#URLS[@]} -eq 0 ]] && URLS=("https://claude.ai")
+
+echo -e "${GREEN}${BOLD}✅ Launching Sterile Chrome${NC} | IP: ${BOLD}${ACTUAL_IP}${NC} (${ACTUAL_CITY}) | Locale: en-US | TZ: America/New_York"
+
+python3 - "$CHROME_BIN" "${CHROME_GUI_ARGS[@]}" "--" "${URLS[@]}" << 'PY'
+import os, subprocess, sys, time
+from pathlib import Path
+
+sep = sys.argv.index("--")
+chrome_bin, gui_args, urls = sys.argv[1], sys.argv[2:sep], sys.argv[sep + 1:]
+env = {
+    "HOME": os.environ["HOME"],
+    "USER": os.environ.get("USER", "dev"),
+    "LOGNAME": os.environ.get("LOGNAME", os.environ.get("USER", "dev")),
+    "PATH": os.environ["PATH"],
+    "TZ": "America/New_York",
+    "LANG": "en_US.UTF-8",
+    "LC_ALL": "en_US.UTF-8",
+}
+for k in ("DISPLAY", "TMPDIR"):
+    if os.environ.get(k):
+        env[k] = os.environ[k]
+
+# Phase 1: Cold-start daemon with -AppleLanguages (en-US) + --no-startup-window so macOS ICU
+# never treats "(en-US)" as an http://(en-us)/ URL tab.
+subprocess.Popen(
+    [chrome_bin, "--no-startup-window", *gui_args, "-AppleLanguages", "(en-US)"],
+    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    env=env, close_fds=True, start_new_session=True,
+)
+prof_path = next((Path(a.split("=", 1)[1]) for a in gui_args if a.startswith("--user-data-dir=")), None)
+if prof_path is not None:
+    for _ in range(60):
+        if (prof_path / "SingletonLock").is_symlink() and (prof_path / "SingletonSocket").exists():
+            break
+        time.sleep(0.1)
+
+# Phase 2: Forward clean target URL(s) over SingletonSocket.
+subprocess.Popen(
+    [chrome_bin, *gui_args, *urls],
+    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    env=env, close_fds=True, start_new_session=True,
+)
+PY
