@@ -1,0 +1,44 @@
+name: "Independent Verification Report (make security-test)"
+description: "Share a reproducible zero-secret verification run or audit observation from your macOS / Linux host."
+title: "[Verification] "
+labels: ["verification", "security-review"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for independently testing **AI Capsule**! Paste the generated `logs/security-verification-report.md` below (it automatically redacts hostnames, usernames, local paths, tokens, and non-RFC5737 public IPs).
+        > **Note:** If you discovered an exploitable sandbox or kill-switch bypass, please use **[Private Vulnerability Reporting](https://github.com/mask-green/ai-capsule/security/advisories/new)** instead of a public issue.
+  - type: dropdown
+    id: platform
+    attributes:
+      label: "Host Platform"
+      options:
+        - "macOS (Apple Silicon arm64) + Docker Desktop"
+        - "macOS (Intel x86_64) + Docker Desktop"
+        - "macOS (Offline tools only — no Docker)"
+        - "Linux (Native Docker Engine)"
+    validations:
+      required: true
+  - type: dropdown
+    id: verdict
+    attributes:
+      label: "Observed Verdict"
+      options:
+        - "PASS (36/36 offline + 8/8 live Docker fault-injection lab)"
+        - "PARTIAL (--offline-only)"
+        - "FAIL (one or more checks failed)"
+    validations:
+      required: true
+  - type: textarea
+    id: report
+    attributes:
+      label: "Contents of logs/security-verification-report.md"
+      placeholder: "Paste the contents of logs/security-verification-report.md here..."
+      render: markdown
+    validations:
+      required: true
+  - type: textarea
+    id: friction
+    attributes:
+      label: "Unprompted Setup Friction or Audit Notes (Optional)"
+      description: "Did any step in Quickstart, `make demo`, or `./bin/capsule-us doctor` require guesswork?"

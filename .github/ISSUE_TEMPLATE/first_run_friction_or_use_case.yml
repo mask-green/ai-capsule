@@ -1,0 +1,33 @@
+name: "First-Run Friction or Real-World Agent Use Case"
+description: "Report where clean installation got stuck or share what blocks daily usage with your coding agent."
+title: "[DX / Use Case] "
+labels: ["dx", "feedback"]
+body:
+  - type: dropdown
+    id: stage
+    attributes:
+      label: "Where did you hit friction?"
+      options:
+        - "Zero-relay demo (`make demo` / `make security-test`)"
+        - "60-second SOCKS5 / `ssh -D` Quickstart"
+        - "Dedicated VLESS + REALITY relay setup"
+        - "Companion isolated Chrome contour (`capsule-us-browser`)"
+        - "Daily workflow / project airlock (`PROJECTS_DIR`)"
+    validations:
+      required: true
+  - type: input
+    id: agent
+    attributes:
+      label: "Which AI CLI agent(s) are you running?"
+      placeholder: "e.g., Claude Code, Codex CLI, Gemini CLI, Aider, OpenCode"
+  - type: textarea
+    id: doctor
+    attributes:
+      label: "Output of `./bin/capsule-us doctor` (Zero-Secret Diagnostic)"
+      render: text
+  - type: textarea
+    id: details
+    attributes:
+      label: "What happened & what would make AI Capsule effortless for daily use?"
+    validations:
+      required: true
