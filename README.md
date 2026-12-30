@@ -3,6 +3,7 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/mask-green/ai-capsule/actions/workflows/ci.yml"><img src="https://github.com/mask-green/ai-capsule/actions/workflows/ci.yml/badge.svg" alt="Security & Isolation CI"/></a>
   <a href="docs/BYPASS_MATRIX.md"><img src="https://img.shields.io/badge/unit%20%26%20red--team%20tests-31%2F31%20passing-10b981" alt="Unit and Red-Team Tests 31/31 Passing"/></a>
   <a href="tests/hermetic_killswitch_audit.sh"><img src="https://img.shields.io/badge/hermetic%20kill--switch%20lab-8%2F8%20passing-10b981" alt="Hermetic Kill-Switch Lab 8/8 Passing"/></a>
   <a href="docs/AUDIT_28_CHECKS.md"><img src="https://img.shields.io/badge/security%20audit-28%2F28%20invariants-10b981" alt="28/28 Invariants"/></a>

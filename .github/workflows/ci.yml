@@ -1,17 +1,19 @@
-name: CI
+name: Security & Isolation CI
 
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
   lint-and-test:
-    name: Static Checks & Guard Unit Tests
+    name: Static Checks & 31/31 Red-Team Unit Matrix
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -22,7 +24,7 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Validate Bash syntax
+      - name: Validate Bash & POSIX shell syntax
         run: |
           bash -n bin/capsule-us
           bash -n bin/capsule-us-browser
@@ -48,7 +50,7 @@ jobs:
             tests/test_guards.py \
             tests/test_redteam_adversarial.py
 
-      - name: Verify pure-ASCII / English-only repository policy
+      - name: Verify pure-English repository policy
         run: |
           python3 - << 'PY'
           import pathlib, sys
@@ -69,21 +71,29 @@ jobs:
       - name: Run 31/31 unit & adversarial Red-Team bypass suite
         run: python3 -m unittest discover -s tests -v
 
-      - name: Run zero-token operational doctor diagnostic
+      - name: Run zero-secret operational doctor diagnostic
         run: ./bin/capsule-us doctor
 
   hermetic-docker-killswitch-e2e:
-    name: Hermetic Docker NetNS & Kill-Switch Fault Injection
+    name: Hermetic 5-Container NetNS, UDP Canary & Kill-Switch Lab
     needs: lint-and-test
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Build images & execute zero-token security-test with reproducible report
+      - name: Build container images & run full security-test
         run: |
           docker build --build-arg TARGETARCH=amd64 -t claude-us-gateway:local containers/gateway
           docker build --build-arg TARGETARCH=amd64 -t claude-us-tproxy:local containers/tproxy
           docker build -t claude-us-workspace:local containers/workspace
           ./bin/capsule-us demo --walkthrough
           make security-test
+
+      - name: Upload zero-secret security verification report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: security-verification-report
+          path: logs/security-verification-report.md
+          if-no-files-found: error
