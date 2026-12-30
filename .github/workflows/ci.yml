@@ -70,12 +70,32 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
-      - name: Ensure age, jq & docker CLI are installed on macOS runner
+      - name: Install SHA256-verified age v1.3.1 & verify macOS host environment
         run: |
-          HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install age jq docker 2>/dev/null || true
+          mkdir -p "$HOME/.local/bin"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.local/bin:$PATH"
+          if ! command -v age >/dev/null 2>&1; then
+            if [[ "$(uname -m)" == "arm64" ]]; then
+              AGE_ARCH="arm64"
+              AGE_SHA="01120ea2cbf0463d4c6bd767f99f3271bbed1cdc8a9aa718a76ba1fe4f01998b"
+            else
+              AGE_ARCH="amd64"
+              AGE_SHA="2b233301ad21ab7b1eabd9ae1198a164005fa4928fcdd745d47c39f8593209d7"
+            fi
+            curl -fsSL "https://github.com/FiloSottile/age/releases/download/v1.3.1/age-v1.3.1-darwin-${AGE_ARCH}.tar.gz" -o /tmp/age.tar.gz
+            printf '%s  /tmp/age.tar.gz\n' "$AGE_SHA" | /usr/bin/shasum -a 256 -c -
+            tar -xzf /tmp/age.tar.gz --strip-components=1 -C "$HOME/.local/bin" age/age age/age-keygen
+            rm -f /tmp/age.tar.gz
+          fi
+          if ! command -v docker >/dev/null 2>&1; then
+            printf '#!/bin/sh\nexit 1\n' > "$HOME/.local/bin/docker"
+            chmod 0755 "$HOME/.local/bin/docker"
+          fi
           /usr/bin/sw_vers
           /bin/bash --version | head -n 1
           age --version
+          jq --version
 
       - name: Validate stock Apple /bin/bash 3.2 syntax & LaunchAgent plist
         run: |
