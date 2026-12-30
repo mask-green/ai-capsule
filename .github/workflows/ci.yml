@@ -64,9 +64,8 @@ jobs:
         run: ./bin/capsule-us doctor
 
   macos-host-verification:
-    name: Native macOS (arm64) Host, Bash 3.2 & 36/36 Suite
-    runs-on: macos-latest
-    timeout-minutes: 15
+    name: Native macOS Host, Bash 3.2 & 36/36 Suite
+    runs-on: macos-26-intel
     steps:
       - name: Checkout repository
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5

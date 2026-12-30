@@ -65,11 +65,11 @@ This launches a disposable headless profile over `127.0.0.1:18085` to assert `na
 
 ### Platform Verification Matrix (What Cloud CI Proves vs. Local `macOS + Docker Desktop`)
 
-Because GitHub-hosted `macos-latest` (`arm64`) cloud VMs do not run nested `Virtualization.framework` / Docker Desktop, AI Capsule splits continuous verification across three explicit environments and never claims `FULL` container certification from an offline-only run:
+Because GitHub-hosted macOS cloud VMs (`macos-26-intel` / `macos-latest`) do not run Docker Desktop (`Virtualization.framework`), AI Capsule splits continuous verification across three explicit environments and never claims `FULL` container certification from an offline-only run:
 
 | Environment | What Is Automatically Verified | Explicit Boundary / Limitation |
 | :--- | :--- | :--- |
-| **GitHub CI: `macos-latest` (`arm64`)** | Native Apple Silicon host scripts under stock `/bin/bash 3.2.57`, `plutil -lint` LaunchAgent validation, `capsule-us-browser --init-only` hardened Chrome profile generation, live `age` encrypt/restore & tamper-abort tests, `swap-next` automatic rollback, secret redaction, doc-to-test count parity (`36/36`), `capsule-us doctor`, and `PARTIAL` report honesty. | Does **not** boot Linux containers inside the cloud macOS runner (no nested Docker Desktop VM). |
+| **GitHub CI: Native `macOS 26`** | Native macOS host scripts under stock `/bin/bash 3.2.57`, `plutil -lint` LaunchAgent validation, `capsule-us-browser --init-only` hardened Chrome profile generation, live `age` (`X25519` + `v1.4 PQ`) encrypt/restore & tamper-abort tests, `swap-next` automatic rollback, secret redaction, doc-to-test count parity (`36/36`), `capsule-us doctor`, and `PARTIAL` report honesty. | Does **not** boot Linux containers inside the cloud macOS runner (no nested Docker Desktop VM). |
 | **GitHub CI: `ubuntu-latest` (`x86_64`)** | Full 3-image Docker build, `make demo`, `36/36` unit/Red-Team/operational regressions, live 5-container shared-netns `TPROXY`, `CapEff=0`, `NoNewPrivs=1`, `SOCK_DGRAM` UDP canary (`0` leaked datagrams), dual `pkill -x xray` `nftables` fault injection (`8/8 PASS`), SPDX SBOM generation, and Trivy CVE gates. | Runs against native Linux kernel `netfilter` rather than Docker Desktop's macOS LinuxKit VM hypervisor. |
 | **Local `macOS + Docker Desktop` (`make security-test` / `make e2e`)** | Certifies the combined macOS host + Docker Desktop LinuxKit VM (`arm64`/`x86_64`) + live `:18085` companion Chrome `SingletonSocket` contour + configured upstream `SOCKS5` / `VLESS + REALITY` egress (`28/28` + `36/36` + `8/8`). | Requires operator or reviewer execution on a physical or dedicated macOS machine with Docker Desktop running. |
 
