@@ -264,14 +264,20 @@ docker run -d --name "$CTR_TP" --label "ai.capsule.ephemeral=true" --label "$RUN
     exec sleep infinity
   " >/dev/null
 
+chain_has() {
+  local ctr="$1" fam="$2" tbl="$3" needle="$4" out
+  out="$(docker exec "$ctr" nft list chain "$fam" "$tbl" output 2>/dev/null || true)"
+  grep -Fq "$needle" <<<"$out"
+}
+
 # Wait for Xray daemons, nftables chains, and rogue UDP/TCP canary listener
 lab_ready=0
 for _ in $(seq 1 40); do
   if docker exec "$CTR_GW" pidof xray >/dev/null 2>&1 \
      && docker exec "$CTR_TP" pidof xray >/dev/null 2>&1 \
      && docker exec "$CTR_ROGUE" test -f /tmp/canary.ready 2>/dev/null \
-     && docker exec "$CTR_GW" nft list chain ip claude_us_gw output 2>/dev/null | grep -q 'maxseg size set 1360' \
-     && docker exec "$CTR_TP" nft list chain ip claude_us_app output 2>/dev/null | grep -q 'maxseg size set 1360'; then
+     && chain_has "$CTR_GW" ip claude_us_gw 'maxseg size set 1360' \
+     && chain_has "$CTR_TP" ip claude_us_app 'maxseg size set 1360'; then
     lab_ready=1
     break
   fi
@@ -285,10 +291,10 @@ fi
 
 # TEST 01: Internal network isolation & dual nftables IPv4/IPv6 policy drop + MSS 1360
 [[ "$(docker network inspect -f '{{.Internal}}' "$NET_INT")" == "true" ]] || fail "Internal bridge is not internal=true"
-docker exec "$CTR_GW" nft list chain ip claude_us_gw output | grep -q "maxseg size set 1360" || fail "Gateway MSS 1360 missing"
-docker exec "$CTR_TP" nft list chain ip claude_us_app output | grep -q "maxseg size set 1360" || fail "TPROXY MSS 1360 missing"
-docker exec "$CTR_GW" nft list chain ip6 claude_us_gw_v6 output | grep -q "policy drop" || fail "Gateway IPv6 drop missing"
-docker exec "$CTR_TP" nft list chain ip6 claude_us_app_v6 output | grep -q "policy drop" || fail "TPROXY IPv6 drop missing"
+chain_has "$CTR_GW" ip claude_us_gw "maxseg size set 1360" || fail "Gateway MSS 1360 missing"
+chain_has "$CTR_TP" ip claude_us_app "maxseg size set 1360" || fail "TPROXY MSS 1360 missing"
+chain_has "$CTR_GW" ip6 claude_us_gw_v6 "policy drop" || fail "Gateway IPv6 drop missing"
+chain_has "$CTR_TP" ip6 claude_us_app_v6 "policy drop" || fail "TPROXY IPv6 drop missing"
 pass "Dual IPv4/IPv6 nftables policy-drop & TCP MSS=1360 active across internal-only netns"
 
 # TEST 02: Workspace privilege, capability & socket boundary

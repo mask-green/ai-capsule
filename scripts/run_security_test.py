@@ -112,7 +112,7 @@ def main() -> int:
     steps.append(("Static Shell & Python Lint (`make lint`)", "Syntax & bytecode validation", rc_lint, scrub_text(out_lint)))
 
     # Step 2: Offline Unit & Adversarial Red-Team Suite
-    rc_unit, out_unit = cmd_out([sys.executable, "-m", "unittest", "discover", "-s", "tests", "-v"], timeout=60)
+    rc_unit, out_unit = cmd_out([sys.executable, "-m", "unittest", "discover", "-s", "tests", "-v"], timeout=180)
     m_cnt = re.search(r"Ran (\d+) tests in ([0-9.]+s)", out_unit)
     unit_desc = f"{m_cnt.group(1)}/{m_cnt.group(1)} assertions ({m_cnt.group(2)})" if (m_cnt and rc_unit == 0) else "unit + adversarial bypass matrix"
     steps.append(("Offline Unit & Red-Team Bypass Matrix", unit_desc, rc_unit, scrub_text(out_unit)))

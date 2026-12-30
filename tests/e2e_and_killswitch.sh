@@ -37,7 +37,7 @@ pass "All 3 capsule containers are running and healthy"
 
 # 2. Host port binding strictly 127.0.0.1:${BROWSER_SOCKS_PORT}
 ports_gw="$(docker inspect -f '{{json .HostConfig.PortBindings}}' claude-us-gateway)"
-printf '%s' "$ports_gw" | grep -q "\"HostIp\":\"127.0.0.1\",\"HostPort\":\"${BROWSER_SOCKS_PORT}\"" || fail "Port ${BROWSER_SOCKS_PORT} not bound strictly to 127.0.0.1"
+grep -Fq "\"HostIp\":\"127.0.0.1\",\"HostPort\":\"${BROWSER_SOCKS_PORT}\"" <<<"$ports_gw" || fail "Port ${BROWSER_SOCKS_PORT} not bound strictly to 127.0.0.1"
 ports_ws="$(docker inspect -f '{{json .HostConfig.PortBindings}}' claude-us-workspace)"
 [[ "$ports_ws" == "{}" ]] || fail "Workspace unexpectedly exposes ports: $ports_ws"
 pass "Port exposure locked to 127.0.0.1:${BROWSER_SOCKS_PORT} on gateway; 0 ports on workspace"

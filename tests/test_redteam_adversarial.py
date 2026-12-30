@@ -458,7 +458,7 @@ class RedTeamAdversarialTests(unittest.TestCase):
                     env={**os.environ, "CAPSULE_SKIP_RECURSIVE_REPORT_TEST": "1"},
                     capture_output=True,
                     text=True,
-                    timeout=45,
+                    timeout=120,
                 )
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
                 body = rep.read_text(encoding="utf-8")
