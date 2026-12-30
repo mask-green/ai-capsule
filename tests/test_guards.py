@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import struct
 import subprocess
 import tempfile
@@ -322,7 +323,7 @@ class ContentGuardTests(unittest.TestCase):
     def test_repository_english_only_and_stage_next_docker_arg_order(self):
         bin_exts = {".pyc", ".gif", ".png", ".jpg", ".jpeg", ".webp", ".ico", ".mp4"}
         for p in ROOT.rglob("*"):
-            if ".git" in p.parts or "__pycache__" in p.parts or "logs" in p.parts or p.suffix.lower() in bin_exts or not p.is_file():
+            if ".git" in p.parts or ".cache" in p.parts or "__pycache__" in p.parts or "logs" in p.parts or p.suffix.lower() in bin_exts or not p.is_file():
                 continue
             txt = p.read_text(encoding="utf-8")
             self.assertFalse(
@@ -335,6 +336,74 @@ class ContentGuardTests(unittest.TestCase):
             if "docker run" in line and "--entrypoint" in line:
                 before_ep = line.split("--entrypoint", 1)[0]
                 self.assertNotIn("--version", before_ep)
+
+    def test_documented_test_counts_match_suite_discovery(self):
+        suite = unittest.defaultTestLoader.discover(str(ROOT / "tests"))
+        expected = suite.countTestCases()
+        self.assertGreaterEqual(expected, 36)
+        allowed_domain_ratios = {expected, 28, 26, 9, 8}
+        checked_files = (
+            "README.md",
+            "Makefile",
+            "SECURITY.md",
+            "docs/BYPASS_MATRIX.md",
+            ".github/workflows/ci.yml",
+        )
+        for rel in checked_files:
+            txt = (ROOT / rel).read_text(encoding="utf-8")
+            self.assertTrue(
+                f"{expected}/{expected}" in txt or f"{expected}%2F{expected}" in txt,
+                f"{rel} is missing current suite count {expected}/{expected}",
+            )
+            for m in re.finditer(r"(?<![0-9.])(\d+)(?:/|%2F)(\d+)(?![0-9.])", txt):
+                lhs, rhs = int(m.group(1)), int(m.group(2))
+                if lhs == rhs:
+                    self.assertIn(
+                        lhs,
+                        allowed_domain_ratios,
+                        f"Stale N/N test count '{m.group(0)}' in {rel} (expected {expected}/{expected})",
+                    )
+
+    def test_supply_chain_digest_and_sha_pins_in_dockerfiles_and_ci(self):
+        local_stages: set[str] = set()
+        for df in sorted((ROOT / "containers").glob("*/Dockerfile")):
+            txt = df.read_text(encoding="utf-8")
+            for m_as in re.finditer(r"(?im)^FROM\s+\S+\s+AS\s+([A-Za-z0-9._-]+)", txt):
+                local_stages.add(m_as.group(1))
+            for line in txt.splitlines():
+                stripped = line.strip()
+                if stripped.upper().startswith("FROM "):
+                    image_ref = stripped.split()[1]
+                    self.assertRegex(
+                        image_ref,
+                        r"@sha256:[0-9a-f]{64}$",
+                        f"Unpinned base image '{image_ref}' in {df.relative_to(ROOT)}",
+                    )
+                if stripped.upper().startswith("COPY --FROM="):
+                    from_ref = stripped.split()[1].split("=", 1)[1]
+                    if from_ref not in local_stages:
+                        self.assertRegex(
+                            from_ref,
+                            r"@sha256:[0-9a-f]{64}$",
+                            f"Unpinned COPY --from image '{from_ref}' in {df.relative_to(ROOT)}",
+                        )
+            if df.parent.name in ("gateway", "tproxy"):
+                self.assertIn('test -n "$EXP_SHA"', txt)
+                self.assertIn("sha256sum -c -", txt)
+
+        wf_files = list((ROOT / ".github" / "workflows").glob("*.yml"))
+        self.assertTrue(wf_files, "Expected at least one GitHub Actions workflow")
+        for wf in wf_files:
+            wtxt = wf.read_text(encoding="utf-8")
+            self.assertIn("contents: read", wtxt)
+            uses_matches = re.findall(r"(?m)^\s*-?\s*uses:\s*([^\s#]+)", wtxt)
+            self.assertGreaterEqual(len(uses_matches), 4)
+            for ref in uses_matches:
+                self.assertRegex(
+                    ref,
+                    r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@[0-9a-f]{40}$",
+                    f"GitHub Action '{ref}' in {wf.relative_to(ROOT)} must be pinned to a 40-char commit SHA",
+                )
 
 
 if __name__ == "__main__":

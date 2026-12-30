@@ -3,7 +3,7 @@
 # 100% feature parity with production Wave 14.8 (pure-ASCII, zero hardcoded personal data).
 set -euo pipefail
 
-export PATH="$HOME/.local/bin:/usr/local/bin:/opt/homebrew/bin:/Applications/Docker.app/Contents/Resources/bin:/usr/sbin:/usr/bin:/bin:$PATH"
+export PATH="${CAPSULE_BIN_OVERRIDE:+$CAPSULE_BIN_OVERRIDE:}$HOME/.local/bin:/usr/local/bin:/opt/homebrew/bin:/Applications/Docker.app/Contents/Resources/bin:/usr/sbin:/usr/bin:/bin:$PATH"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DEFAULT_CAPSULE_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
@@ -791,24 +791,31 @@ PY
 }
 
 backup_capsule_identity() {
-  ensure_docker_daemon_ready
   local mode="${1:-}" prefix="capsule-identity"
   [[ "$mode" == "--auto" || "$mode" == "auto" ]] && prefix="capsule-identity-auto"
   local ts bk_dir prof_dir age_pub
-  age_pub="$(cat "${CAPSULE_DIR}/.backup-age.pub" 2>/dev/null || true)"
+  age_pub="$(tr -d '[:space:]' < "${CAPSULE_DIR}/.backup-age.pub" 2>/dev/null || true)"
   if [[ -z "$age_pub" ]] || ! command -v age >/dev/null 2>&1; then
     abort_killswitch "age or ${CAPSULE_DIR}/.backup-age.pub missing — refusing to write plaintext identity backup."
+  fi
+  if [[ -n "${CAPSULE_HOME_SOURCE_DIR:-}" ]]; then
+    [[ -d "$CAPSULE_HOME_SOURCE_DIR" ]] || abort_killswitch "CAPSULE_HOME_SOURCE_DIR '${CAPSULE_HOME_SOURCE_DIR}' does not exist."
+  else
+    ensure_docker_daemon_ready
   fi
   ts="$(date +%Y%m%d-%H%M%S)"
   bk_dir="${BACKUP_ROOT}/${prefix}-${ts}"
   mkdir -p "$bk_dir" && chmod 700 "$bk_dir"
 
-  if is_running claude-us-workspace; then
+  if [[ -n "${CAPSULE_HOME_SOURCE_DIR:-}" ]]; then
+    COPYFILE_DISABLE=1 tar -czf - -C "$CAPSULE_HOME_SOURCE_DIR" . | age -r "$age_pub" > "${bk_dir}/claude_us_home.tar.gz.age"
+  elif is_running claude-us-workspace; then
     docker exec claude-us-workspace tar -czf - -C /home/dev . | age -r "$age_pub" > "${bk_dir}/claude_us_home.tar.gz.age"
   else
     docker run --rm -v claude_us_home:/src:ro claude-us-workspace:local tar -czf - -C /src . | age -r "$age_pub" > "${bk_dir}/claude_us_home.tar.gz.age"
   fi
   chmod 600 "${bk_dir}/claude_us_home.tar.gz.age"
+  [[ -s "${bk_dir}/claude_us_home.tar.gz.age" ]] || abort_killswitch "backup: empty encrypted home archive"
 
   cp -a "${CAPSULE_DIR}/containers/workspace/machine-id" "${bk_dir}/machine-id" 2>/dev/null || true
   cp -a "${CAPSULE_DIR}/containers/workspace/marker-hashes.json" "${bk_dir}/marker-hashes.json" 2>/dev/null || true
@@ -817,7 +824,7 @@ backup_capsule_identity() {
 
   prof_dir="${CAPSULE_DIR}/browser-profile"
   if [[ -d "$prof_dir" ]] && ! ps aux | grep -F "${prof_dir}" | grep -v grep >/dev/null 2>&1; then
-    tar -czf - --exclude='*/Cache/*' --exclude='*/Code Cache/*' --exclude='*/GPUCache/*' --exclude='*/GrShaderCache/*' \
+    COPYFILE_DISABLE=1 tar -czf - --exclude='*/Cache/*' --exclude='*/Code Cache/*' --exclude='*/GPUCache/*' --exclude='*/GrShaderCache/*' \
       -C "$CAPSULE_DIR" browser-profile | age -r "$age_pub" > "${bk_dir}/browser-profile.tar.gz.age"
     chmod 600 "${bk_dir}/browser-profile.tar.gz.age"
   fi
@@ -832,6 +839,135 @@ for old in autos[:-3]:
 PY_ROT
   fi
   echo -e "${GREEN}${BOLD}Encrypted offline identity backup created (age, 0700/0600):${NC} ${bk_dir}"
+}
+
+restore_capsule_identity() {
+  local bk_dir="${1:-}" force="${2:-}"
+  [[ -n "$bk_dir" ]] || { echo "Usage: capsule-us restore <backup-dir> [--force]" >&2; exit 1; }
+  [[ -d "$bk_dir" && -s "${bk_dir}/claude_us_home.tar.gz.age" ]] \
+    || abort_killswitch "restore: backup directory '${bk_dir}' missing or lacks non-empty claude_us_home.tar.gz.age"
+  command -v age >/dev/null 2>&1 || abort_killswitch "restore: 'age' binary not found in PATH"
+
+  local age_key=""
+  if [[ -n "${CAPSULE_AGE_IDENTITY_FILE:-}" ]]; then
+    [[ -s "$CAPSULE_AGE_IDENTITY_FILE" ]] || abort_killswitch "restore: CAPSULE_AGE_IDENTITY_FILE '${CAPSULE_AGE_IDENTITY_FILE}' missing or empty"
+    age_key="$(grep -E '^AGE-SECRET-KEY-1[A-Z0-9]+$' "$CAPSULE_AGE_IDENTITY_FILE" | head -n 1 || true)"
+  elif command -v security >/dev/null 2>&1; then
+    age_key="$(security find-generic-password -w -s "${CAPSULE_AGE_KEYCHAIN_SERVICE:-capsule-backup-age}" 2>/dev/null | tr -d '\r\n' || true)"
+  fi
+  [[ "$age_key" =~ ^AGE-SECRET-KEY-1[A-Z0-9]+$ ]] \
+    || abort_killswitch "restore: missing or invalid age private key (unlock macOS Keychain '${CAPSULE_AGE_KEYCHAIN_SERVICE:-capsule-backup-age}' or set CAPSULE_AGE_IDENTITY_FILE)"
+
+  if [[ -z "${CAPSULE_HOME_RESTORE_DIR:-}" ]]; then
+    ensure_docker_daemon_ready
+    require_no_active_session "$force"
+  fi
+  local prof_dir="${CAPSULE_DIR}/browser-profile"
+  if [[ -f "${bk_dir}/browser-profile.tar.gz.age" ]] && ps aux | grep -F "${prof_dir}" | grep -v grep >/dev/null 2>&1; then
+    abort_killswitch "restore: isolated Chrome is currently running with ${prof_dir} — close it before restoring"
+  fi
+
+  (
+    local stage_dir
+    stage_dir="$(mktemp -d "${TMPDIR:-/tmp}/capsule-restore.XXXXXX")"
+    chmod 700 "$stage_dir"
+    trap 'rm -rf "$stage_dir"' EXIT INT TERM
+
+    # Phase 1: Stage & validate all encrypted archives and metadata BEFORE mutating live state
+    if ! printf '%s\n' "$age_key" | age -d -i - "${bk_dir}/claude_us_home.tar.gz.age" > "${stage_dir}/home.tar.gz" 2>/dev/null; then
+      abort_killswitch "restore: age decryption failed for claude_us_home.tar.gz.age (wrong key or tampered ciphertext)"
+    fi
+    chmod 600 "${stage_dir}/home.tar.gz"
+
+    if [[ -f "${bk_dir}/browser-profile.tar.gz.age" ]]; then
+      if ! printf '%s\n' "$age_key" | age -d -i - "${bk_dir}/browser-profile.tar.gz.age" > "${stage_dir}/browser.tar.gz" 2>/dev/null; then
+        abort_killswitch "restore: age decryption failed for browser-profile.tar.gz.age (wrong key or tampered ciphertext)"
+      fi
+      chmod 600 "${stage_dir}/browser.tar.gz"
+    fi
+
+    python3 - "$stage_dir" "$bk_dir" << 'PY_RESTORE_VAL' || abort_killswitch "restore: archive integrity or path-safety validation failed"
+import json, os, re, sys, tarfile
+from pathlib import Path
+
+stage, bk = Path(sys.argv[1]), Path(sys.argv[2])
+
+def verify_tar(tp: Path, required_prefix: str = "") -> None:
+    if not tp.is_file() or tp.stat().st_size == 0:
+        raise ValueError(f"empty tar {tp.name}")
+    with tarfile.open(tp, mode="r:gz") as tf:
+        members = tf.getmembers()
+        if not members:
+            raise ValueError(f"archive {tp.name} has zero entries")
+        for m in members:
+            norm = os.path.normpath(m.name)
+            if m.name.startswith("/") or norm.startswith("..") or "/../" in f"/{m.name}/":
+                raise ValueError(f"unsafe path '{m.name}' in {tp.name}")
+            if required_prefix and norm not in (required_prefix, f"._{required_prefix}") and not norm.startswith(required_prefix + "/"):
+                raise ValueError(f"unexpected root '{m.name}' in {tp.name}")
+            if m.isdev() or m.isfifo():
+                raise ValueError(f"forbidden special device '{m.name}' in {tp.name}")
+            if m.issym() or m.islnk():
+                target_norm = os.path.normpath(os.path.join(os.path.dirname(norm), m.linkname))
+                if m.linkname.startswith("/") or target_norm.startswith(".."):
+                    raise ValueError(f"escaping link '{m.name} -> {m.linkname}' in {tp.name}")
+            if m.isfile():
+                fobj = tf.extractfile(m)
+                if fobj is not None:
+                    while fobj.read(65536):
+                        pass
+
+verify_tar(stage / "home.tar.gz")
+if (stage / "browser.tar.gz").exists():
+    verify_tar(stage / "browser.tar.gz", "browser-profile")
+
+mid_p = bk / "machine-id"
+if mid_p.exists():
+    mid = mid_p.read_text(encoding="utf-8").strip()
+    if not re.fullmatch(r"[0-9a-f]{32}", mid):
+        raise ValueError("malformed machine-id in backup")
+
+mh_p = bk / "marker-hashes.json"
+if mh_p.exists():
+    d = json.loads(mh_p.read_text(encoding="utf-8"))
+    if not isinstance(d, dict) or "salt" not in d or not isinstance(d.get("hashes"), list):
+        raise ValueError("malformed marker-hashes.json in backup")
+PY_RESTORE_VAL
+
+    # Phase 2: Apply validated artifacts
+    mkdir -p "${CAPSULE_DIR}/containers/workspace"
+    if [[ -f "${bk_dir}/machine-id" ]]; then
+      cp "${bk_dir}/machine-id" "${stage_dir}/machine-id.tmp" && chmod 644 "${stage_dir}/machine-id.tmp"
+      mv "${stage_dir}/machine-id.tmp" "${CAPSULE_DIR}/containers/workspace/machine-id"
+    fi
+    if [[ -f "${bk_dir}/marker-hashes.json" ]]; then
+      cp "${bk_dir}/marker-hashes.json" "${stage_dir}/marker-hashes.tmp" && chmod 644 "${stage_dir}/marker-hashes.tmp"
+      mv "${stage_dir}/marker-hashes.tmp" "${CAPSULE_DIR}/containers/workspace/marker-hashes.json"
+    fi
+
+    if [[ -n "${CAPSULE_HOME_RESTORE_DIR:-}" ]]; then
+      mkdir -p "$CAPSULE_HOME_RESTORE_DIR" && chmod 700 "$CAPSULE_HOME_RESTORE_DIR"
+      find "$CAPSULE_HOME_RESTORE_DIR" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+      tar -xzf "${stage_dir}/home.tar.gz" -C "$CAPSULE_HOME_RESTORE_DIR"
+    elif is_running claude-us-workspace; then
+      docker exec -u 0 -i claude-us-workspace sh -c 'find /home/dev -mindepth 1 -maxdepth 1 -exec rm -rf {} + && tar -xzf - -C /home/dev && chown -R 501:501 /home/dev && ([ ! -d /home/dev/.claude ] || chmod 700 /home/dev/.claude)' < "${stage_dir}/home.tar.gz"
+    else
+      docker run --rm -i -u 0 --entrypoint sh -v claude_us_home:/dst claude-us-workspace:local -c 'find /dst -mindepth 1 -maxdepth 1 -exec rm -rf {} + && tar -xzf - -C /dst && chown -R 501:501 /dst && ([ ! -d /dst/.claude ] || chmod 700 /dst/.claude)' < "${stage_dir}/home.tar.gz"
+    fi
+
+    if [[ -f "${stage_dir}/browser.tar.gz" ]]; then
+      local prev_prof="${prof_dir}.pre-restore-$$"
+      [[ -d "$prof_dir" ]] && mv "$prof_dir" "$prev_prof"
+      if tar -xzf "${stage_dir}/browser.tar.gz" -C "$CAPSULE_DIR" && chmod 700 "$prof_dir"; then
+        rm -rf "$prev_prof"
+      else
+        rm -rf "$prof_dir"
+        [[ -d "$prev_prof" ]] && mv "$prev_prof" "$prof_dir"
+        abort_killswitch "restore: failed extracting browser-profile; rolled back previous browser-profile"
+      fi
+    fi
+  )
+  echo -e "${GREEN}${BOLD}Encrypted offline identity backup restored cleanly:${NC} ${bk_dir}"
 }
 
 show_active_session() {
@@ -997,7 +1133,12 @@ swap_next_image() {
     recreate_workspace_tproxy
     exit 1
   fi
-  sed -i '' "s/^ARG CLAUDE_CODE_VERSION=.*/ARG CLAUDE_CODE_VERSION=${ver}/" "${CAPSULE_DIR}/containers/workspace/Dockerfile"
+  python3 - "${CAPSULE_DIR}/containers/workspace/Dockerfile" "$ver" << 'PY_VER_PIN'
+import re, sys
+from pathlib import Path
+df = Path(sys.argv[1])
+df.write_text(re.sub(r"(?m)^ARG CLAUDE_CODE_VERSION=.*$", f"ARG CLAUDE_CODE_VERSION={sys.argv[2]}", df.read_text(encoding="utf-8")), encoding="utf-8")
+PY_VER_PIN
   docker rmi claude-us-workspace:next >/dev/null 2>&1 || true
   echo -e "${GREEN}Swap complete: Claude Code ${ver} (rollback kept as ${prev}).${NC}"
 }
@@ -1919,6 +2060,7 @@ case "${1:-}" in
     ;;
   clean-host-chrome) clean_host_chrome ;;
   backup) backup_capsule_identity "${2:-}" ;;
+  restore) restore_capsule_identity "${2:-}" "${3:-}" ;;
   vet-ip) vet_candidate_ip "${2:-}" "${3:-}" ;;
   open)
     [[ -n "${2:-}" ]] || { echo "Usage: capsule-us open <url>" >&2; exit 1; }

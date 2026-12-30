@@ -1,4 +1,4 @@
-name: Security & Isolation CI
+name: Security, macOS & Supply-Chain CI
 
 on:
   push:
@@ -11,44 +11,30 @@ on:
 permissions:
   contents: read
 
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+  CAPSULE_REQUIRE_AGE_TEST: "1"
+
 jobs:
   lint-and-test:
-    name: Static Checks & 31/31 Red-Team Unit Matrix
+    name: Static Checks & 36/36 Red-Team Matrix (Ubuntu)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Set up Python 3.12
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
 
-      - name: Validate Bash & POSIX shell syntax
+      - name: Install age & jq for live encrypted backup/restore round-trip tests
         run: |
-          bash -n bin/capsule-us
-          bash -n bin/capsule-us-browser
-          bash -n bin/capsule-us-daily-audit
-          bash -n containers/workspace/claude-cli-guard
-          bash -n containers/workspace/entrypoint.sh
-          bash -n containers/workspace/open-url-hint
-          bash -n relay/ip-pin-watchdog.sh
-          bash -n tests/e2e_and_killswitch.sh
-          bash -n tests/hermetic_killswitch_audit.sh
-          bash -n tests/demo_sandbox.sh
-          sh -n containers/gateway/entrypoint.sh
-          sh -n containers/tproxy/entrypoint.sh
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends age jq
 
-      - name: Compile Python modules
-        run: |
-          python3 -m py_compile \
-            containers/workspace/content-guard.py \
-            scripts/generate_gateway_config.py \
-            scripts/init_identity.py \
-            scripts/diff_cli_flags.py \
-            scripts/run_security_test.py \
-            tests/test_guards.py \
-            tests/test_redteam_adversarial.py
+      - name: Validate Bash/POSIX syntax & compile Python modules
+        run: make lint
 
       - name: Verify pure-English repository policy
         run: |
@@ -57,7 +43,7 @@ jobs:
           bad = []
           bin_exts = {".pyc", ".gif", ".png", ".jpg", ".jpeg", ".webp", ".ico", ".mp4"}
           for p in pathlib.Path(".").rglob("*"):
-              if ".git" in p.parts or "__pycache__" in p.parts or "logs" in p.parts or p.suffix.lower() in bin_exts or not p.is_file():
+              if ".git" in p.parts or ".cache" in p.parts or "__pycache__" in p.parts or "logs" in p.parts or p.suffix.lower() in bin_exts or not p.is_file():
                   continue
               txt = p.read_text(encoding="utf-8")
               if any(0x0400 <= ord(ch) <= 0x04FF for ch in txt):
@@ -68,32 +54,153 @@ jobs:
           print("Pure-English repository check PASSED.")
           PY
 
-      - name: Run 31/31 unit & adversarial Red-Team bypass suite
+      - name: Run 36/36 unit, operational & adversarial Red-Team bypass suite
         run: python3 -m unittest discover -s tests -v
 
       - name: Run zero-secret operational doctor diagnostic
         run: ./bin/capsule-us doctor
 
+  macos-host-verification:
+    name: Native macOS 15 (arm64) Host, Bash 3.2 & 36/36 Suite
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - name: Ensure age, jq & docker CLI are installed on macOS runner
+        run: |
+          HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install age jq docker 2>/dev/null || true
+          /usr/bin/sw_vers
+          /bin/bash --version | head -n 1
+          age --version
+
+      - name: Validate stock Apple /bin/bash 3.2 syntax & LaunchAgent plist
+        run: |
+          /bin/bash -n bin/capsule-us bin/capsule-us-browser bin/capsule-us-daily-audit \
+            containers/workspace/claude-cli-guard containers/workspace/entrypoint.sh \
+            containers/workspace/open-url-hint relay/ip-pin-watchdog.sh \
+            tests/e2e_and_killswitch.sh tests/hermetic_killswitch_audit.sh tests/demo_sandbox.sh
+          /usr/bin/plutil -lint config/launchd/local.capsule.daily-audit.plist.example
+          make lint
+
+      - name: Run 36/36 unit, age backup/restore, swap-next rollback & Red-Team suite on macOS
+        run: python3 -m unittest discover -s tests -v
+
+      - name: Verify macOS doctor & PARTIAL offline report honesty (without Docker Desktop VM)
+        run: |
+          ./bin/capsule-us doctor
+          python3 scripts/run_security_test.py --offline-only --output logs/macos-security-report.md
+          grep -Fq 'PARTIAL (INCOMPLETE' logs/macos-security-report.md
+
   hermetic-docker-killswitch-e2e:
-    name: Hermetic 5-Container NetNS, UDP Canary & Kill-Switch Lab
-    needs: lint-and-test
+    name: Hermetic 5-Container Kill-Switch Lab, SPDX SBOM & Trivy Scan
+    needs: [lint-and-test, macos-host-verification]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
-      - name: Build container images & run full security-test
+      - name: Install age & jq
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends age jq
+
+      - name: Build container images & run full 36/36 + 8/8 security-test
         run: |
           docker build --build-arg TARGETARCH=amd64 -t claude-us-gateway:local containers/gateway
           docker build --build-arg TARGETARCH=amd64 -t claude-us-tproxy:local containers/tproxy
           docker build -t claude-us-workspace:local containers/workspace
           ./bin/capsule-us demo --walkthrough
           make security-test
+          grep -Fq -- '- **Verdict:** `PASS`' logs/security-verification-report.md
 
-      - name: Upload zero-secret security verification report
-        if: always()
-        uses: actions/upload-artifact@v4
+      - name: Generate SPDX SBOM for gateway image
+        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # 0.35.0
         with:
-          name: security-verification-report
-          path: logs/security-verification-report.md
+          scan-type: image
+          image-ref: claude-us-gateway:local
+          format: spdx-json
+          output: logs/sbom-gateway.spdx.json
+          cache-dir: /tmp/trivy-cache
+          hide-progress: true
+
+      - name: Generate SPDX SBOM for tproxy image
+        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # 0.35.0
+        with:
+          scan-type: image
+          image-ref: claude-us-tproxy:local
+          format: spdx-json
+          output: logs/sbom-tproxy.spdx.json
+          cache-dir: /tmp/trivy-cache
+          hide-progress: true
+
+      - name: Generate SPDX SBOM for workspace image
+        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # 0.35.0
+        with:
+          scan-type: image
+          image-ref: claude-us-workspace:local
+          format: spdx-json
+          output: logs/sbom-workspace.spdx.json
+          cache-dir: /tmp/trivy-cache
+          hide-progress: true
+
+      - name: Gate on CRITICAL unpatched OS CVEs in gateway image
+        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # 0.35.0
+        with:
+          scan-type: image
+          image-ref: claude-us-gateway:local
+          vuln-type: os
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+          cache-dir: /tmp/trivy-cache
+          hide-progress: true
+
+      - name: Gate on CRITICAL unpatched OS CVEs in tproxy image
+        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # 0.35.0
+        with:
+          scan-type: image
+          image-ref: claude-us-tproxy:local
+          vuln-type: os
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+          cache-dir: /tmp/trivy-cache
+          hide-progress: true
+
+      - name: Gate on CRITICAL unpatched OS CVEs in workspace image
+        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # 0.35.0
+        with:
+          scan-type: image
+          image-ref: claude-us-workspace:local
+          vuln-type: os
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+          cache-dir: /tmp/trivy-cache
+          hide-progress: true
+
+      - name: Emit full OS + library vulnerability advisory report (gateway, tproxy, workspace)
+        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # 0.35.0
+        with:
+          scan-type: image
+          image-ref: claude-us-workspace:local
+          vuln-type: os,library
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          format: table
+          output: logs/trivy-workspace-advisories.txt
+          exit-code: "0"
+          cache-dir: /tmp/trivy-cache
+          hide-progress: true
+
+      - name: Upload zero-secret security report, SPDX SBOMs & Trivy advisory summary
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: security-verification-and-sboms
+          path: |
+            logs/security-verification-report.md
+            logs/sbom-*.spdx.json
+            logs/trivy-workspace-advisories.txt
           if-no-files-found: error

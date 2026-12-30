@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="https://github.com/mask-green/ai-capsule/actions/workflows/ci.yml"><img src="https://github.com/mask-green/ai-capsule/actions/workflows/ci.yml/badge.svg" alt="Security & Isolation CI"/></a>
-  <a href="docs/BYPASS_MATRIX.md"><img src="https://img.shields.io/badge/unit%20%26%20red--team%20tests-31%2F31%20passing-10b981" alt="Unit and Red-Team Tests 31/31 Passing"/></a>
+  <a href="docs/BYPASS_MATRIX.md"><img src="https://img.shields.io/badge/unit%20%26%20red--team%20tests-36%2F36%20passing-10b981" alt="Unit and Red-Team Tests 36/36 Passing"/></a>
   <a href="tests/hermetic_killswitch_audit.sh"><img src="https://img.shields.io/badge/hermetic%20kill--switch%20lab-8%2F8%20passing-10b981" alt="Hermetic Kill-Switch Lab 8/8 Passing"/></a>
   <a href="docs/AUDIT_28_CHECKS.md"><img src="https://img.shields.io/badge/security%20audit-28%2F28%20invariants-10b981" alt="28/28 Invariants"/></a>
   <a href="SECURITY.md"><img src="https://img.shields.io/badge/threat%20model-documented-6366f1" alt="Threat Model Documented"/></a>
@@ -16,10 +16,10 @@
 
 ---
 
-## 20-Second Live Walkthrough (`diff_cli_flags.py` -> `pkill xray` Kill Switch -> `30/30` Red-Team)
+## 20-Second Live Walkthrough (`diff_cli_flags.py` -> `pkill xray` Kill Switch -> `36/36` Red-Team)
 
 <p align="center">
-  <img src="assets/live-demo.gif" alt="AI Capsule 20-second live terminal demo: unpacking 273 hidden Bun flags, live pkill xray kill switch, and 30/30 Red-Team suite" width="100%"/>
+  <img src="assets/live-demo.gif" alt="AI Capsule 20-second live terminal demo: unpacking 273 hidden Bun flags, live pkill xray kill switch, and 36/36 Red-Team suite" width="100%"/>
 </p>
 
 ---
@@ -41,7 +41,7 @@ python3 scripts/diff_cli_flags.py /path/to/old/claude.exe /path/to/new/claude.ex
 # 3. Vet any candidate IPv4 across 4 independent fraud/ASN databases (>= 3/4 fail-closed consensus)
 ./bin/capsule-us vet-ip 198.51.100.42 --local
 
-# 4. Run the 31/31 offline unit & adversarial Red-Team bypass suite (0 network calls)
+# 4. Run the 36/36 offline unit, operational & adversarial Red-Team bypass suite (0 network calls)
 make test
 
 # 5. Evaluate the live container UX, TPROXY & kill switch with ZERO external relay and ZERO tokens
@@ -76,7 +76,7 @@ Full write-up: **[`docs/RESEARCH_FINDINGS.md`](docs/RESEARCH_FINDINGS.md)**
 
 ## How AI Capsule Compares
 
-| Capability | Shell `HTTP_PROXY` | Generic Docker Devbox | Antidetect Browsers | Cloud Remote Desktop | **AI Capsule (`v1.5.1`)** |
+| Capability | Shell `HTTP_PROXY` | Generic Docker Devbox | Antidetect Browsers | Cloud Remote Desktop | **AI Capsule (`v1.5.2`)** |
 | :--- | :---: | :---: | :---: | :---: | :---: |
 | **Zero `*_PROXY` Env Leakage (Kernel `TPROXY`)** | No | No | N/A | Yes | **Yes** |
 | **Dual Independent `nftables` Kill Switches (v4+v6)** | No | No | No | No | **Yes (`tproxy` + `gateway`)** |
@@ -253,7 +253,9 @@ age-keygen 2>/dev/null | awk '
   /^# public key:/ { print $4 > ".backup-age.pub" }
   /^AGE-SECRET-KEY-/ { system("security add-generic-password -U -a \"$USER\" -s capsule-backup-age -w \"" $0 "\"") }
 '
+# Create an encrypted offline backup & verify restore round-trip
 ./bin/capsule-us backup
+./bin/capsule-us restore backups/capsule-identity-<timestamp>
 ```
 
 ---
@@ -277,6 +279,7 @@ age-keygen 2>/dev/null | awk '
 | `capsule-us-browser --self-test` | Run headless CDP verification of `navigator.webdriver===false`, `Accept-Language`, `Intl` TZ & WebRTC ICE |
 | `capsule-us clean-host-chrome` | Back up and purge `claude.ai` / `anthropic.com` traces from regular host Chrome |
 | `capsule-us backup [--auto]` | Stream `age`-encrypted offline backup of `/home/dev` and `browser-profile` |
+| `capsule-us restore <backup-dir>` | Fail-closed `age` backup restore (pre-validates ciphertext & tar path safety before mutating state) |
 
 ---
 
@@ -287,7 +290,7 @@ age-keygen 2>/dev/null | awk '
 - [**5 Field Discoveries (`docs/RESEARCH_FINDINGS.md`)**](docs/RESEARCH_FINDINGS.md) — Empirical findings from auditing compiled Bun CLI agents and multi-hop residential tunnels.
 - [**28/28 Audit Reference (`docs/AUDIT_28_CHECKS.md`)**](docs/AUDIT_28_CHECKS.md) — Complete specification and troubleshooting guide for every audit invariant.
 - [**iOS / iPadOS Companion Guide (`docs/IOS_COMPANION_SETUP.md`)**](docs/IOS_COMPANION_SETUP.md) — Pairing a mobile App Store contour (`Global` packet tunnel, Private Relay & CoreLocation locks, Keychain persistence).
-- [**Changelog (`docs/CHANGELOG.md`)**](docs/CHANGELOG.md) — Hardening milestones from `v1.0.0` through `v1.5.1`.
+- [**Changelog (`docs/CHANGELOG.md`)**](docs/CHANGELOG.md) — Hardening milestones from `v1.0.0` through `v1.5.2`.
 - [**Security Policy & Threat Model (`SECURITY.md`)**](SECURITY.md) — Formal In-Scope Guarantees vs. Explicit Out-of-Scope Non-Goals and vulnerability disclosure.
 
 ---

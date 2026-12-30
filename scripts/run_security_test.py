@@ -20,13 +20,43 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 
+def _mask_non_doc_ipv4(match: re.Match[str]) -> str:
+    parts = [int(x) for x in match.groups()]
+    if any(p > 255 for p in parts):
+        return match.group(0)
+    a, b, c, d = parts
+    full = match.group(0)
+    if full in ("0.0.0.0", "1.1.1.1", "8.8.8.8", "9.9.9.9"):
+        return full
+    if a in (10, 127) or (a == 192 and b == 168) or (a == 169 and b == 254):
+        return full
+    if a == 172 and 16 <= b <= 31:
+        return full
+    if a == 100 and 64 <= b <= 127:
+        return full
+    if (a == 192 and b == 0 and c == 2) or (a == 198 and b == 51 and c == 100) or (a == 203 and b == 0 and c == 113):
+        return full
+    return f"{a}.{b}.x.x"
+
+
 def scrub_text(text: str) -> str:
     out = text.replace(str(ROOT), "<REPO_ROOT>")
     home = os.path.expanduser("~")
     if home and home != "/":
         out = out.replace(home, "<HOME>")
     out = re.sub(r"/Users/[A-Za-z0-9._-]+", "/Users/<REDACTED>", out)
-    out = re.sub(r"/home/[A-Za-z0-9._-]+", "/home/<REDACTED>", out)
+    out = re.sub(r"/home/(?!dev(?:/|\b))[A-Za-z0-9._-]+", "/home/<REDACTED>", out)
+    out = re.sub(r"AGE-SECRET-KEY-1[A-Z0-9]+", "<REDACTED_AGE_SECRET_KEY>", out)
+    out = re.sub(r"sk-ant-[A-Za-z0-9_-]+", "<REDACTED_ANTHROPIC_KEY>", out)
+    out = re.sub(r"(?:gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{16,})", "<REDACTED_GITHUB_TOKEN>", out)
+    out = re.sub(r"AKIA[0-9A-Z]{16}", "<REDACTED_AWS_KEY>", out)
+    out = re.sub(r"(?i)(Bearer\s+)[A-Za-z0-9._~+/=-]{12,}", r"\1<REDACTED_BEARER_TOKEN>", out)
+    out = re.sub(
+        r"""(?i)\b((?:password|passwd|pass|secret|api[_-]?key|access[_-]?token|refresh[_-]?token|private[_-]?key)["']?\s*[:=]\s*["']?)[^\s"',;}{]+""",
+        r"\1<REDACTED>",
+        out,
+    )
+    out = re.sub(r"\b(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\b", _mask_non_doc_ipv4, out)
     return out
 
 

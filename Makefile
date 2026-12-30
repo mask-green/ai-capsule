@@ -43,7 +43,7 @@ lint: ## Validate Bash/POSIX shell syntax and compile Python modules
 		scripts/diff_cli_flags.py scripts/run_security_test.py \
 		tests/test_guards.py tests/test_redteam_adversarial.py
 
-test: lint ## Run 31/31 offline unit & adversarial Red-Team bypass tests (0 network calls)
+test: lint ## Run 36/36 offline unit, operational & adversarial Red-Team bypass tests (0 network calls)
 	python3 -m unittest discover -s tests -v
 
 audit-hermetic: ## Run isolated zero-token Docker netns, CapEff=0 & pkill-xray fault-injection lab

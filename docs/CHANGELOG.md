@@ -2,6 +2,12 @@
 
 All notable architectural and hardening milestones of **AI Capsule** are documented in this file.
 
+## [v1.5.2] — 2026-12-30
+### Added
+- **Native `macos-15` (`arm64`) CI Job & Explicit Platform Verification Matrix (`.github/workflows/ci.yml`, `SECURITY.md`):** Added native Apple Silicon macOS runner verification covering stock `/bin/bash 3.2.57`, `plutil -lint`, `capsule-us-browser --init-only`, `capsule-us doctor`, live `age` round-trip restore, and `PARTIAL` report honesty, alongside a transparent scope table distinguishing cloud CI guarantees from local `macOS + Docker Desktop` certification.
+- **Supply-Chain Hardening (40-Char Action SHAs, SPDX SBOMs & Trivy CVE Gates):** Pinned all GitHub Actions to immutable 40-character commit SHAs, enforced mandatory `sha256sum -c -` on Xray archives and OS security patch upgrades during image builds, generated SPDX JSON SBOMs (`sbom-{gateway,tproxy,workspace}.spdx.json`), gated on `CRITICAL` unpatched OS CVEs via `aquasecurity/trivy-action`, and added automated supply-chain pin assertions.
+- **Fail-Closed `age` Restore, `swap-next` Rollback & Expanded Secret Redaction (`bin/capsule-us restore`, `scripts/run_security_test.py`):** Added two-phase staged `capsule-us restore` (validating `age` decryption and tar path-traversal safety before mutating `/home/dev` or `browser-profile`), automated `swap-next` rollback tests, expanded `scrub_text()` redaction (`AGE-SECRET-KEY-1*`, `sk-ant-*`, `ghp_*`/`github_pat_*`, `AKIA*`, `Bearer` tokens, host paths, and non-RFC5737 public IPv4s), and automated `36/36` doc-to-test count parity enforcement (fixing a stale `30/30` caption in `README.md` and `assets/live-demo.gif`).
+
 ## [v1.5.1] — 2026-12-29
 ### Added
 - **Zero-Token Hermetic Docker NetNS & Kill-Switch Lab (`tests/hermetic_killswitch_audit.sh`, `make audit-hermetic`, CI Job 2):** Spins up an isolated 5-container lab (`172.30.60.0/24` `--internal` + `172.30.61.0/24` simulated WAN with a `rogue-target` listener) requiring zero external servers or tokens. Verifies live `TPROXY`, `CapEff=0000000000000000`, `NoNewPrivileges=1`, `SOCK_RAW` denial, `/var/run/docker.sock` absence, SSRF (`169.254.169.254`) blocks, restricted TLD sinkhole (`127.0.0.1`), and dual `pkill -x xray` fault injection in both `gateway` and `tproxy` (`8/8 PASS`).

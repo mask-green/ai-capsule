@@ -1,11 +1,11 @@
-# Formal Security Review & Bypass Verification Matrix (`v1.5.1`)
+# Formal Security Review & Bypass Verification Matrix (`v1.5.2`)
 
-This document maps every network, privilege, socket, CLI, and content-evasion class to its concrete enforcement control and automated negative test (`make test` + `make audit-hermetic`).
+This document maps every network, privilege, socket, CLI, operational recovery, and content-evasion class to its concrete enforcement control and automated negative test (`make test` + `make audit-hermetic`).
 
 > **Zero-Token Audit Workflow:** Any reviewer can validate 100% of the controls below in an isolated test network without real OAuth tokens, real upstream relays, or private repositories:
 > ```bash
-> make test            # 31/31 offline unit + adversarial bypass tests (0 network calls)
-> make security-test   # Runs lint + 31/31 offline + 8/8 live Docker pkill-xray/UDP-canary lab & writes logs/security-verification-report.md
+> make test            # 36/36 offline unit + operational + adversarial bypass tests (0 network calls)
+> make security-test   # Runs lint + 36/36 offline + 8/8 live Docker pkill-xray/UDP-canary lab & writes logs/security-verification-report.md
 > ./bin/capsule-us doctor
 > ```
 
@@ -54,7 +54,18 @@ This document maps every network, privilege, socket, CLI, and content-evasion cl
 
 ---
 
-## 4. Operational Separation: Mandatory Core vs. Optional Contours
+## 4. Operational Recovery, Supply Chain & Secret-Redaction Controls
+
+| Vector | Operational Failure / Leak Scenario | Enforcement Control | Automated Test |
+| :--- | :--- | :--- | :--- |
+| **O-01** | Corrupt, wrong-key, or `../` path-traversal `age` backup clobbers live `/home/dev` or `browser-profile` during restore | `capsule-us restore` decrypts into a `0700` staging dir and validates gzip stream integrity, entry types (no devices/FIFOs), and traversal-free paths before mutating live state. | `test_attack_15` |
+| **O-02** | Broken CLI upgrade (`swap-next`) leaves sandbox degraded or unverified | `swap-next` tags `prev-<timestamp>` before promoting `:next` and automatically re-tags + recreates `prev-<timestamp>` (leaving `Dockerfile` unpinned) if post-swap `28/28` check fails. | `test_attack_16` |
+| **O-03** | Diagnostic or CI report leaks `AGE-SECRET-KEY-1...`, `sk-ant-...`, `ghp_...`, `AKIA...`, Bearer tokens, `/Users/...`, or real public IPs | `run_security_test.py` `scrub_text()` & `capsule-us doctor` redact credentials, host paths, and non-RFC5737 public IPv4 literals while marking `--offline-only` runs `PARTIAL`. | `test_attack_13`, `test_attack_14`, `test_attack_17` |
+| **O-04** | Unpinned Docker base image / mutable GitHub Action tag or stale `N/N` test claims in docs | Automated guard enforces `@sha256` digests on all `Dockerfile` base images, 40-char commit SHAs on all GitHub Actions, and exact `36/36` parity across active docs/Makefile/CI. | `test_supply_chain_digest_and_sha_pins_in_dockerfiles_and_ci`, `test_documented_test_counts_match_suite_discovery` |
+
+---
+
+## 5. Operational Separation: Mandatory Core vs. Optional Contours
 
 | Mode | Command | What It Requires & Verifies |
 | :--- | :--- | :--- |

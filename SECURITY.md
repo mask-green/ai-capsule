@@ -2,7 +2,7 @@
 
 ## 1. Threat Model & Scope Matrix
 
-**AI Capsule** (`v1.5.1`) is a fail-closed local container boundary, kernel network router, and workspace hygiene suite for running interactive AI CLI agents and a companion isolated browser on macOS.
+**AI Capsule** (`v1.5.2`) is a fail-closed local container boundary, kernel network router, and workspace hygiene suite for running interactive AI CLI agents and a companion isolated browser on macOS.
 
 For the complete 22-vector control-to-test mapping across network fault injection, capability/socket boundaries, CLI env existence checks, and content/git evasions, see **[`docs/BYPASS_MATRIX.md`](docs/BYPASS_MATRIX.md)**.
 
@@ -18,7 +18,7 @@ In accordance with defense-in-depth engineering practice, AI Capsule distinguish
 | **CLI Telemetry Mutation & Undocumented Flag Drift** | `claude-cli-guard` blocks 80+ telemetry/gateway/runner/cowork variables **by key existence** (`${!var+x}` for `in process.env` gates); `scripts/diff_cli_flags.py` diffs Bun symbol tables offline (`--network none`) before upgrades. | `capsule-us stage-next` (`26/26` assertions) + `#12`, `#23`, `#26` |
 | **Host Path, `.git` Remote (`remoteHash`), EXIF & Symlink Exfiltration** | Pre-launch Airlock (`#11`) strips `PNG`/`JPEG`/`WebP` metadata chunks, blocks `.git/config` RCE directives (`fsmonitor`, `sshCommand`, `hooksPath`, `credential.helper=!`) and unapproved remotes. Runtime `content-guard.py` (`#28`) resolves `os.path.realpath()` against symlink aliasing, caps `zTXt` decompression (`1 MiB` bomb guard), and hashes sensitive markers with salted SHA-256 (`0` plaintext markers in `/home/dev`). | `tests/test_redteam_adversarial.py` + `capsule-us check` (`#11`, `#28`) |
 | **Companion Browser WebRTC, DoH, Extension & Locale Drift** | `capsule-us-browser` pre-verifies SOCKS5 egress before opening a window, launches with clean `env -i`, `MAP * ~NOTFOUND`, `DoH=off`, `disable_non_proxied_udp`, `geolocation=2`, zero third-party extensions, and zero CDP automation flags in GUI mode. | `capsule-us check` (`#04`, `#06`, `#21`) + `capsule-us-browser --self-test` |
-| **Plaintext Credential Backup Exposure** | `capsule-us backup` streams `/home/dev` and `browser-profile` through `age` while keeping the private identity strictly inside macOS Keychain (`capsule-backup-age`). Missing `age` or recipient key aborts fail-closed. | `capsule-us backup` & `capsule-us-daily-audit` |
+| **Plaintext Credential Backup & Corrupt Restore Exposure** | `capsule-us backup` streams `/home/dev` and `browser-profile` through `age` while keeping the private identity strictly inside macOS Keychain (`capsule-backup-age`). `capsule-us restore` pre-decrypts and validates tar integrity + path-traversal safety in a `0700` staging directory before mutating live state. | `test_attack_15` (`age` round-trip & tamper abort) + `capsule-us backup` / `restore` |
 
 ### Trust Assumptions Across the 3 System Boundaries
 
@@ -56,21 +56,38 @@ This launches a disposable headless profile over `127.0.0.1:18085` to assert `na
 
 ---
 
-## 3. Independent Reviewer Reproduction Protocol (Zero Relay, Zero Tokens)
+## 3. Verification Boundaries, Supply Chain & Independent Audit Charter
 
-Any external security reviewer can reproduce and verify AI Capsule's claims on a clean machine without configuring an upstream relay, providing OAuth tokens, or exposing private repositories:
+### Supply-Chain Integrity Controls
+- **Digest-Pinned Container Base Images:** Every `FROM` and `COPY --from` image across `containers/*/Dockerfile` is pinned to an immutable `@sha256` manifest digest, and Xray release archives enforce mandatory `sha256sum -c -` verification.
+- **SHA-Pinned CI Workflows:** Every GitHub Action in `.github/workflows/ci.yml` is pinned to a 40-character immutable commit SHA (`contents: read` least-privilege token), enforced automatically on every run by `test_supply_chain_digest_and_sha_pins_in_dockerfiles_and_ci`.
+- **SPDX SBOMs & Trivy Vulnerability Gates:** Every CI build generates SPDX JSON SBOMs (`sbom-{gateway,tproxy,workspace}.spdx.json`), gates on unpatched `CRITICAL` OS CVEs via `aquasecurity/trivy-action`, and publishes the SBOM + advisory bundle as downloadable workflow artifacts.
+
+### Platform Verification Matrix (What Cloud CI Proves vs. Local `macOS + Docker Desktop`)
+
+Because GitHub-hosted `macos-15` (`arm64`) cloud VMs do not run nested `Virtualization.framework` / Docker Desktop, AI Capsule splits continuous verification across three explicit environments and never claims `FULL` container certification from an offline-only run:
+
+| Environment | What Is Automatically Verified | Explicit Boundary / Limitation |
+| :--- | :--- | :--- |
+| **GitHub CI: `macos-15` (`arm64`)** | Native Apple Silicon host scripts under stock `/bin/bash 3.2.57`, `plutil -lint` LaunchAgent validation, `capsule-us-browser --init-only` hardened Chrome profile generation, live `age` encrypt/restore & tamper-abort tests, `swap-next` automatic rollback, secret redaction, doc-to-test count parity (`36/36`), `capsule-us doctor`, and `PARTIAL` report honesty. | Does **not** boot Linux containers inside the cloud macOS runner (no nested Docker Desktop VM). |
+| **GitHub CI: `ubuntu-latest` (`x86_64`)** | Full 3-image Docker build, `make demo`, `36/36` unit/Red-Team/operational regressions, live 5-container shared-netns `TPROXY`, `CapEff=0`, `NoNewPrivs=1`, `SOCK_DGRAM` UDP canary (`0` leaked datagrams), dual `pkill -x xray` `nftables` fault injection (`8/8 PASS`), SPDX SBOM generation, and Trivy CVE gates. | Runs against native Linux kernel `netfilter` rather than Docker Desktop's macOS LinuxKit VM hypervisor. |
+| **Local `macOS + Docker Desktop` (`make security-test` / `make e2e`)** | Certifies the combined macOS host + Docker Desktop LinuxKit VM (`arm64`/`x86_64`) + live `:18085` companion Chrome `SingletonSocket` contour + configured upstream `SOCKS5` / `VLESS + REALITY` egress (`28/28` + `36/36` + `8/8`). | Requires operator or reviewer execution on a physical or dedicated macOS machine with Docker Desktop running. |
+
+### Independent Reviewer Reproduction Protocol (Zero Relay, Zero Tokens)
+
+AI Capsule has undergone iterative internal red-teaming (all discovered defects and fixes — including `/proc/self/status` `NoNewPrivs` field naming, single-quoted subshell CLI hooks, `1 MiB` PNG `zTXt` bomb caps, symlink `realpath` aliasing, and label-scoped Docker cleanup — are published in [`docs/CHANGELOG.md`](docs/CHANGELOG.md)), and **has not yet undergone a paid third-party security audit**. We actively invite independent security researchers to verify and challenge every boundary without configuring a relay or supplying OAuth tokens:
 
 ```bash
 # 1. Interactive evaluation walkthrough (zero relay, zero tokens; leaves production profile untouched)
 make demo
 
-# 2. Offline syntax, pure-English policy, unit tests & 14 adversarial Red-Team bypass tests (31/31, 0 network calls)
+# 2. Offline syntax, supply-chain pin check, doc-count parity & Red-Team suite (36/36, 0 network calls)
 make test
 
 # 3. Operational diagnostic with redacted IPs & 1-line remediation hints (0 tokens)
 ./bin/capsule-us doctor
 
-# 4. Full regression suite (lint + 31/31 unit/Red-Team + 8/8 live Docker kill-switch & UDP canary lab)
+# 4. Full regression suite (lint + 36/36 unit/Red-Team + 8/8 live Docker kill-switch & UDP canary lab)
 #    Emits a zero-secret, shareable report to logs/security-verification-report.md (marks incomplete runs PARTIAL)
 make security-test
 

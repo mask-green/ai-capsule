@@ -474,6 +474,268 @@ class RedTeamAdversarialTests(unittest.TestCase):
             self.assertNotIn('docker rm -f "$CTR_', stxt)
             self.assertNotIn('docker network rm "$NET_', stxt)
 
+    def test_attack_15_age_encrypted_backup_restore_roundtrip_and_tamper_abort(self):
+        import shutil
+        import tarfile
+
+        if not (shutil.which("age") and shutil.which("age-keygen")):
+            if os.environ.get("CAPSULE_REQUIRE_AGE_TEST") == "1":
+                self.fail("age and age-keygen must be installed in CI when CAPSULE_REQUIRE_AGE_TEST=1")
+            self.skipTest("age binary not installed on host")
+
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            cap_dir = td_p / "capsule"
+            (cap_dir / "containers" / "workspace").mkdir(parents=True)
+            (cap_dir / "projects").mkdir()
+            (cap_dir / "compose.yaml").write_text("services: {}\n", encoding="utf-8")
+
+            orig_mid = "a1b2c3d4e5f60718293a4b5c6d7e8f90"
+            orig_mh = json.dumps({"salt": "s1:", "hashes": ["0011223344556677"]})
+            (cap_dir / "containers" / "workspace" / "machine-id").write_text(orig_mid + "\n", encoding="utf-8")
+            (cap_dir / "containers" / "workspace" / "marker-hashes.json").write_text(orig_mh, encoding="utf-8")
+
+            prof_pref = cap_dir / "browser-profile" / "Default"
+            prof_pref.mkdir(parents=True)
+            (prof_pref / "Preferences").write_text('{"webrtc":{"nonproxied_udp_enabled":false}}', encoding="utf-8")
+
+            home_src = td_p / "home_src"
+            (home_src / ".claude").mkdir(parents=True)
+            secret_tok = "oauth-refresh-token-canary-987654321"
+            (home_src / ".claude" / ".credentials.json").write_text(
+                json.dumps({"claudeAiOauth": {"refreshToken": secret_tok}}),
+                encoding="utf-8",
+            )
+
+            key_file = td_p / "identity.agekey"
+            subprocess.run(["age-keygen", "-o", str(key_file)], capture_output=True, text=True, check=True)
+            pub_line = [ln for ln in key_file.read_text(encoding="utf-8").splitlines() if "public key:" in ln.lower()][0]
+            pub_key = pub_line.lower().split("public key:", 1)[1].strip()
+            (cap_dir / ".backup-age.pub").write_text(pub_key + "\n", encoding="utf-8")
+
+            bk_root = td_p / "backups"
+            base_env = {
+                **os.environ,
+                "CAPSULE_CONFIG_FILE": str(td_p / "nonexistent.env"),
+                "CAPSULE_DIR": str(cap_dir),
+                "BACKUP_ROOT": str(bk_root),
+                "PROJECTS_DIR": str(cap_dir / "projects"),
+                "CAPSULE_HOME_SOURCE_DIR": str(home_src),
+            }
+            r_bk = subprocess.run(["bash", str(CAPSULE_SH), "backup"], env=base_env, capture_output=True, text=True, timeout=20)
+            self.assertEqual(r_bk.returncode, 0, r_bk.stdout + r_bk.stderr)
+
+            bk_dirs = list(bk_root.glob("capsule-identity-*"))
+            self.assertEqual(len(bk_dirs), 1)
+            bk_dir = bk_dirs[0]
+            home_age = bk_dir / "claude_us_home.tar.gz.age"
+            prof_age = bk_dir / "browser-profile.tar.gz.age"
+            self.assertTrue(home_age.is_file())
+            self.assertTrue(prof_age.is_file())
+            # Ciphertext must never expose plaintext OAuth credential strings
+            self.assertNotIn(secret_tok.encode("utf-8"), home_age.read_bytes())
+
+            # Overwrite live files to prove restore brings back the exact encrypted snapshot
+            (cap_dir / "containers" / "workspace" / "machine-id").write_text("0" * 32 + "\n", encoding="utf-8")
+            shutil.rmtree(cap_dir / "browser-profile")
+            home_dst = td_p / "home_restored"
+            home_dst.mkdir()
+            (home_dst / "sentinel.txt").write_text("old_state", encoding="utf-8")
+
+            restore_env = {
+                **base_env,
+                "CAPSULE_AGE_IDENTITY_FILE": str(key_file),
+                "CAPSULE_HOME_RESTORE_DIR": str(home_dst),
+            }
+            r_rs = subprocess.run(
+                ["bash", str(CAPSULE_SH), "restore", str(bk_dir)],
+                env=restore_env,
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+            self.assertEqual(r_rs.returncode, 0, r_rs.stdout + r_rs.stderr)
+            self.assertFalse((home_dst / "sentinel.txt").exists())
+            restored_cred = json.loads((home_dst / ".claude" / ".credentials.json").read_text(encoding="utf-8"))
+            self.assertEqual(restored_cred["claudeAiOauth"]["refreshToken"], secret_tok)
+            self.assertEqual((cap_dir / "containers" / "workspace" / "machine-id").read_text(encoding="utf-8").strip(), orig_mid)
+            self.assertTrue((cap_dir / "browser-profile" / "Default" / "Preferences").is_file())
+
+            # Negative 1: Tampered/corrupted ciphertext must fail closed BEFORE mutating existing state
+            raw_ct = bytearray(home_age.read_bytes())
+            raw_ct[-12] ^= 0xFF
+            bad_bk = td_p / "corrupt_bk"
+            shutil.copytree(bk_dir, bad_bk)
+            (bad_bk / "claude_us_home.tar.gz.age").write_bytes(bytes(raw_ct))
+            r_bad = subprocess.run(
+                ["bash", str(CAPSULE_SH), "restore", str(bad_bk)],
+                env=restore_env,
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+            self.assertNotEqual(r_bad.returncode, 0)
+            self.assertEqual(
+                json.loads((home_dst / ".claude" / ".credentials.json").read_text(encoding="utf-8"))["claudeAiOauth"]["refreshToken"],
+                secret_tok,
+            )
+
+            # Negative 2: Validly encrypted archive containing "../escape" traversal member must abort fail-closed
+            trav_bk = td_p / "traversal_bk"
+            trav_bk.mkdir()
+            evil_tar = td_p / "evil.tar.gz"
+            with tarfile.open(evil_tar, "w:gz") as tf:
+                info = tarfile.TarInfo(name="../escaped_pwn.txt")
+                payload = b"pwn"
+                info.size = len(payload)
+                import io
+                tf.addfile(info, io.BytesIO(payload))
+            with evil_tar.open("rb") as f_in, (trav_bk / "claude_us_home.tar.gz.age").open("wb") as f_out:
+                subprocess.run(["age", "-r", pub_key], stdin=f_in, stdout=f_out, check=True)
+            r_trav = subprocess.run(
+                ["bash", str(CAPSULE_SH), "restore", str(trav_bk)],
+                env=restore_env,
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+            self.assertNotEqual(r_trav.returncode, 0)
+            self.assertFalse((td_p / "escaped_pwn.txt").exists())
+
+    def test_attack_16_swap_next_rolls_back_automatically_on_failed_post_swap_audit(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            cap_dir = td_p / "capsule"
+            (cap_dir / "containers" / "workspace").mkdir(parents=True)
+            (cap_dir / "containers" / "gateway").mkdir(parents=True)
+            (cap_dir / "projects").mkdir()
+            (cap_dir / "compose.yaml").write_text("services: {}\n", encoding="utf-8")
+            (cap_dir / "containers" / "workspace" / "machine-id").write_text("a" * 32 + "\n", encoding="utf-8")
+            (cap_dir / "containers" / "workspace" / "marker-hashes.json").write_text('{"salt":"s:","hashes":[]}', encoding="utf-8")
+            (cap_dir / "containers" / "gateway" / "xray.json").write_text("{}", encoding="utf-8")
+            (cap_dir / "containers" / "gateway" / "nftables.conf").write_text("# mock\n", encoding="utf-8")
+            df_path = cap_dir / "containers" / "workspace" / "Dockerfile"
+            df_path.write_text("FROM node:22\nARG CLAUDE_CODE_VERSION=2.1.352\n", encoding="utf-8")
+
+            state_file = td_p / "docker_state.json"
+            state_file.write_text(
+                json.dumps(
+                    {
+                        "tags": {
+                            "claude-us-workspace:local": "img_stable_2_1_352",
+                            "claude-us-workspace:next": "img_broken_2_1_399",
+                        },
+                        "recreate_calls": 0,
+                        "events": [],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            bin_dir = td_p / "mock_bin"
+            bin_dir.mkdir()
+            mock_docker = bin_dir / "docker"
+            mock_docker.write_text(
+                "#!/usr/bin/env python3\n"
+                "import json, os, sys\n"
+                "from pathlib import Path\n"
+                f"sp = Path({str(state_file)!r})\n"
+                "st = json.loads(sp.read_text(encoding='utf-8'))\n"
+                "args = sys.argv[1:]\n"
+                "st['events'].append(args)\n"
+                "def save(): sp.write_text(json.dumps(st), encoding='utf-8')\n"
+                "if args[:1] == ['info']:\n"
+                "    save(); raise SystemExit(0)\n"
+                "if args[:2] == ['image', 'inspect']:\n"
+                "    img = args[-1]\n"
+                "    if img == 'claude-us-workspace:next':\n"
+                "        print('2.1.399'); save(); raise SystemExit(0)\n"
+                "    save(); raise SystemExit(1)\n"
+                "if args[:1] == ['tag']:\n"
+                "    src, dst = args[1], args[2]\n"
+                "    st['tags'][dst] = st['tags'].get(src, src)\n"
+                "    save(); raise SystemExit(0)\n"
+                "if args[:1] == ['compose'] and 'up' in args:\n"
+                "    st['recreate_calls'] += 1\n"
+                "    save(); raise SystemExit(0)\n"
+                "if args[:2] == ['network', 'inspect']:\n"
+                "    # Simulate broken post-swap network invariant (#01) so run_full_check fails!\n"
+                "    print('false'); save(); raise SystemExit(0)\n"
+                "if args[:1] == ['inspect']:\n"
+                "    fmt = args[2] if len(args) > 2 else ''\n"
+                "    if 'Running' in fmt: print('true')\n"
+                "    elif 'Health' in fmt: print('healthy')\n"
+                "    else: print('ok')\n"
+                "    save(); raise SystemExit(0)\n"
+                "if args[:1] == ['exec']:\n"
+                "    if 'pgrep' in args: save(); raise SystemExit(1)\n"
+                "    if 'claude-*/**/scratchpad/*' in ' '.join(args): print('0'); save(); raise SystemExit(0)\n"
+                "    save(); raise SystemExit(1)\n"
+                "save(); raise SystemExit(0)\n",
+                encoding="utf-8",
+            )
+            mock_docker.chmod(0o755)
+
+            env = {
+                **os.environ,
+                "CAPSULE_BIN_OVERRIDE": str(bin_dir),
+                "CAPSULE_CONFIG_FILE": str(td_p / "nonexistent.env"),
+                "CAPSULE_DIR": str(cap_dir),
+                "PROJECTS_DIR": str(cap_dir / "projects"),
+                "BACKUP_ROOT": str(td_p / "backups"),
+                "LOG_DIR": str(td_p / "logs"),
+            }
+            r = subprocess.run(["bash", str(CAPSULE_SH), "swap-next"], env=env, capture_output=True, text=True, timeout=25)
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+            self.assertIn("Post-swap verification failed — rolling back to claude-us-workspace:prev-", r.stderr)
+
+            final_st = json.loads(state_file.read_text(encoding="utf-8"))
+            self.assertEqual(final_st["tags"]["claude-us-workspace:local"], "img_stable_2_1_352")
+            self.assertEqual(final_st["recreate_calls"], 2)
+            # Dockerfile version pin must remain untouched after failed swap rollback
+            self.assertIn("ARG CLAUDE_CODE_VERSION=2.1.352", df_path.read_text(encoding="utf-8"))
+
+    def test_attack_17_diagnostic_report_redacts_secrets_tokens_paths_and_public_ips(self):
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("run_security_test", ROOT / "scripts" / "run_security_test.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        raw_leak = "\n".join(
+            [
+                "key=AGE-SECRET-KEY-1QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ",
+                "anthropic=sk-ant-api03-SuperSecretTokenValue1234567890_abcdef",
+                "gh1=ghp_1234567890abcdefABCDEF1234567890abcd",
+                "gh2=github_pat_11ABCDEF0123456789_secretpatvalue12345",
+                "aws=AKIAIOSFODNN7EXAMPLE",
+                "hdr=Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.secretpayload",
+                'cfg={"refresh_token":"rt_live_998877665544332211","password":"MySocksPassword!"}',
+                "paths=/Users/alice/.ssh/id_ed25519 and /home/ubuntu/prod.env vs /home/dev/.claude/settings.json",
+                "ips=real_egress 45.33.32.156 relay 198.18.44.99 doc 198.51.100.42 lab 172.30.60.2 dns 1.1.1.1",
+            ]
+        )
+        scrubbed = mod.scrub_text(raw_leak)
+        for forbidden in (
+            "AGE-SECRET-KEY-1",
+            "sk-ant-api03",
+            "ghp_1234567890",
+            "github_pat_11ABCDEF",
+            "AKIAIOSFODNN7EXAMPLE",
+            "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9",
+            "rt_live_998877665544332211",
+            "MySocksPassword!",
+            "/Users/alice",
+            "/home/ubuntu",
+            "45.33.32.156",
+            "198.18.44.99",
+        ):
+            self.assertNotIn(forbidden, scrubbed, f"Secret token leaked through scrub_text(): {forbidden}")
+
+        # Safe container paths, Docker lab bridges, and RFC 5737 documentation IPs must remain readable
+        for preserved in ("/home/dev/.claude/settings.json", "45.33.x.x", "198.18.x.x", "198.51.100.42", "172.30.60.2", "1.1.1.1"):
+            self.assertIn(preserved, scrubbed)
+
 
 if __name__ == "__main__":
     unittest.main()
