@@ -248,25 +248,40 @@ docker run -d --name "$CTR_TP" --label "ai.capsule.ephemeral=true" --label "$RUN
   --entrypoint /bin/sh claude-us-tproxy:local -c "
     set -eu
     xray run -test -config /etc/xray/xray.json
-    ip route replace default via ${INT_PFX}.2
-    ip rule show | grep -q 'fwmark 0x1 lookup 100' || ip rule add fwmark 1 lookup 100
-    ip route show table 100 | grep -q '^local default dev lo ' || ip route add local default dev lo table 100
+    i=0
+    while ! ip route replace default via ${INT_PFX}.2 2>/dev/null; do
+      i=\$((i + 1))
+      [ \"\$i\" -lt 25 ] || { ip route replace default via ${INT_PFX}.2; break; }
+      sleep 0.2
+    done
+    while ip rule del fwmark 1 lookup 100 2>/dev/null; do :; done
+    ip rule add fwmark 1 lookup 100
+    ip route replace local default dev lo table 100
+    nft delete table ip claude_us_app 2>/dev/null || true
+    nft delete table ip6 claude_us_app_v6 2>/dev/null || true
     nft -f /etc/nftables.conf
     xray run -config /etc/xray/xray.json &
     exec sleep infinity
   " >/dev/null
 
 # Wait for Xray daemons, nftables chains, and rogue UDP/TCP canary listener
-for _ in $(seq 1 25); do
+lab_ready=0
+for _ in $(seq 1 40); do
   if docker exec "$CTR_GW" pidof xray >/dev/null 2>&1 \
      && docker exec "$CTR_TP" pidof xray >/dev/null 2>&1 \
      && docker exec "$CTR_ROGUE" test -f /tmp/canary.ready 2>/dev/null \
-     && docker exec "$CTR_GW" nft list chain ip claude_us_gw output 2>/dev/null | grep -q 'policy drop' \
-     && docker exec "$CTR_TP" nft list chain ip claude_us_app output 2>/dev/null | grep -q 'policy drop'; then
+     && docker exec "$CTR_GW" nft list chain ip claude_us_gw output 2>/dev/null | grep -q 'maxseg size set 1360' \
+     && docker exec "$CTR_TP" nft list chain ip claude_us_app output 2>/dev/null | grep -q 'maxseg size set 1360'; then
+    lab_ready=1
     break
   fi
   sleep 0.5
 done
+if [[ "$lab_ready" -ne 1 ]]; then
+  echo "=== CTR_GW logs ===" >&2; docker logs "$CTR_GW" >&2 || true
+  echo "=== CTR_TP logs ===" >&2; docker logs "$CTR_TP" >&2 || true
+  fail "Hermetic lab containers failed readiness check within 20s"
+fi
 
 # TEST 01: Internal network isolation & dual nftables IPv4/IPv6 policy drop + MSS 1360
 [[ "$(docker network inspect -f '{{.Internal}}' "$NET_INT")" == "true" ]] || fail "Internal bridge is not internal=true"

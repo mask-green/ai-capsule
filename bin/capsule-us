@@ -851,11 +851,11 @@ restore_capsule_identity() {
   local age_key=""
   if [[ -n "${CAPSULE_AGE_IDENTITY_FILE:-}" ]]; then
     [[ -s "$CAPSULE_AGE_IDENTITY_FILE" ]] || abort_killswitch "restore: CAPSULE_AGE_IDENTITY_FILE '${CAPSULE_AGE_IDENTITY_FILE}' missing or empty"
-    age_key="$(grep -E '^AGE-SECRET-KEY-1[A-Z0-9]+$' "$CAPSULE_AGE_IDENTITY_FILE" | head -n 1 || true)"
+    age_key="$(grep -E '^AGE-SECRET-KEY-(PQ-)?1[A-Z0-9]+$' "$CAPSULE_AGE_IDENTITY_FILE" | head -n 1 || true)"
   elif command -v security >/dev/null 2>&1; then
     age_key="$(security find-generic-password -w -s "${CAPSULE_AGE_KEYCHAIN_SERVICE:-capsule-backup-age}" 2>/dev/null | tr -d '\r\n' || true)"
   fi
-  [[ "$age_key" =~ ^AGE-SECRET-KEY-1[A-Z0-9]+$ ]] \
+  [[ "$age_key" =~ ^AGE-SECRET-KEY-(PQ-)?1[A-Z0-9]+$ ]] \
     || abort_killswitch "restore: missing or invalid age private key (unlock macOS Keychain '${CAPSULE_AGE_KEYCHAIN_SERVICE:-capsule-backup-age}' or set CAPSULE_AGE_IDENTITY_FILE)"
 
   if [[ -z "${CAPSULE_HOME_RESTORE_DIR:-}" ]]; then

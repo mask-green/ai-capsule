@@ -46,7 +46,7 @@ def scrub_text(text: str) -> str:
         out = out.replace(home, "<HOME>")
     out = re.sub(r"/Users/[A-Za-z0-9._-]+", "/Users/<REDACTED>", out)
     out = re.sub(r"/home/(?!dev(?:/|\b))[A-Za-z0-9._-]+", "/home/<REDACTED>", out)
-    out = re.sub(r"AGE-SECRET-KEY-1[A-Z0-9]+", "<REDACTED_AGE_SECRET_KEY>", out)
+    out = re.sub(r"AGE-SECRET-KEY-(?:PQ-)?1[A-Z0-9]+", "<REDACTED_AGE_SECRET_KEY>", out)
     out = re.sub(r"sk-ant-[A-Za-z0-9_-]+", "<REDACTED_ANTHROPIC_KEY>", out)
     out = re.sub(r"(?:gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{16,})", "<REDACTED_GITHUB_TOKEN>", out)
     out = re.sub(r"AKIA[0-9A-Z]{16}", "<REDACTED_AWS_KEY>", out)

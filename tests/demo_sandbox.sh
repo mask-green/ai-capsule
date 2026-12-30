@@ -170,9 +170,15 @@ docker run -d --name "$CTR_TP" --label "ai.capsule.ephemeral=true" --label "$RUN
   -v "${DEMO_DIR}/tp-nft.conf:/etc/nftables.conf:ro" \
   --entrypoint /bin/sh claude-us-tproxy:local -c "
     set -eu
-    ip route replace default via ${INT_PFX}.2
-    ip rule add fwmark 1 lookup 100 2>/dev/null || true
-    ip route add local default dev lo table 100 2>/dev/null || true
+    i=0
+    while ! ip route replace default via ${INT_PFX}.2 2>/dev/null; do
+      i=\$((i + 1))
+      [ \"\$i\" -lt 25 ] || { ip route replace default via ${INT_PFX}.2; break; }
+      sleep 0.2
+    done
+    while ip rule del fwmark 1 lookup 100 2>/dev/null; do :; done
+    ip rule add fwmark 1 lookup 100
+    ip route replace local default dev lo table 100
     nft -f /etc/nftables.conf
     xray run -config /etc/xray/xray.json &
     exec sleep infinity

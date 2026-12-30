@@ -705,6 +705,7 @@ class RedTeamAdversarialTests(unittest.TestCase):
         raw_leak = "\n".join(
             [
                 "key=AGE-SECRET-KEY-1QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ",
+                "pqkey=AGE-SECRET-KEY-PQ-1QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ",
                 "anthropic=sk-ant-api03-SuperSecretTokenValue1234567890_abcdef",
                 "gh1=ghp_1234567890abcdefABCDEF1234567890abcd",
                 "gh2=github_pat_11ABCDEF0123456789_secretpatvalue12345",
@@ -718,6 +719,7 @@ class RedTeamAdversarialTests(unittest.TestCase):
         scrubbed = mod.scrub_text(raw_leak)
         for forbidden in (
             "AGE-SECRET-KEY-1",
+            "AGE-SECRET-KEY-PQ-1",
             "sk-ant-api03",
             "ghp_1234567890",
             "github_pat_11ABCDEF",
