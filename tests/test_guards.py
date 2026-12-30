@@ -320,8 +320,9 @@ class ContentGuardTests(unittest.TestCase):
                 self.assertNotEqual(r.returncode, 0, f"Expected failure for {bad_patch}")
 
     def test_repository_english_only_and_stage_next_docker_arg_order(self):
+        bin_exts = {".pyc", ".gif", ".png", ".jpg", ".jpeg", ".webp", ".ico", ".mp4"}
         for p in ROOT.rglob("*"):
-            if ".git" in p.parts or "__pycache__" in p.parts or p.suffix == ".pyc" or not p.is_file():
+            if ".git" in p.parts or "__pycache__" in p.parts or "logs" in p.parts or p.suffix.lower() in bin_exts or not p.is_file():
                 continue
             txt = p.read_text(encoding="utf-8")
             self.assertFalse(

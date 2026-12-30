@@ -15,6 +15,14 @@
 
 ---
 
+## 20-Second Live Walkthrough (`diff_cli_flags.py` -> `pkill xray` Kill Switch -> `30/30` Red-Team)
+
+<p align="center">
+  <img src="assets/live-demo.gif" alt="AI Capsule 20-second live terminal demo: unpacking 273 hidden Bun flags, live pkill xray kill switch, and 30/30 Red-Team suite" width="100%"/>
+</p>
+
+---
+
 ## Try the Standalone Audit Tools in 10 Seconds (Zero Docker Setup)
 
 Even before deploying the full 3-container stack, you can run AI Capsule's standalone inspection tools directly on any macOS or Linux machine:
@@ -35,10 +43,10 @@ python3 scripts/diff_cli_flags.py /path/to/old/claude.exe /path/to/new/claude.ex
 # 4. Run the 30/30 offline unit & adversarial Red-Team bypass suite (0 network calls)
 make test
 
-# 4. Evaluate the live container UX, TPROXY & kill switch with ZERO external relay and ZERO tokens
+# 5. Evaluate the live container UX, TPROXY & kill switch with ZERO external relay and ZERO tokens
 make demo
 
-# 5. Diagnose setup (zero-secret output) & generate a shareable security verification report
+# 6. Diagnose setup (zero-secret output) & generate a shareable security verification report
 ./bin/capsule-us doctor
 make security-test
 ```

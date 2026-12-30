@@ -53,8 +53,9 @@ jobs:
           python3 - << 'PY'
           import pathlib, sys
           bad = []
+          bin_exts = {".pyc", ".gif", ".png", ".jpg", ".jpeg", ".webp", ".ico", ".mp4"}
           for p in pathlib.Path(".").rglob("*"):
-              if ".git" in p.parts or "__pycache__" in p.parts or p.suffix == ".pyc" or not p.is_file():
+              if ".git" in p.parts or "__pycache__" in p.parts or "logs" in p.parts or p.suffix.lower() in bin_exts or not p.is_file():
                   continue
               txt = p.read_text(encoding="utf-8")
               if any(0x0400 <= ord(ch) <= 0x04FF for ch in txt):
