@@ -99,12 +99,19 @@ def main() -> int:
         steps.append(("Hermetic Docker Kill-Switch Lab (`tests/hermetic_killswitch_audit.sh`)", herm_desc, rc_herm, scrub_text(out_herm)))
 
     overall_ok = all(rc == 0 for _, _, rc, _ in steps)
-    verdict = "PASS" if overall_ok else "FAIL"
+    has_skips = any(scope.startswith("SKIPPED") for _, scope, _, _ in steps)
+    if not overall_ok:
+        verdict = "FAIL"
+    elif has_skips:
+        verdict = "PARTIAL (INCOMPLETE — LIVE DOCKER KILL-SWITCH LAB SKIPPED)"
+    else:
+        verdict = "PASS"
 
     lines = [
         "# AI Capsule — Reproducible Security Verification Report",
         "",
         f"- **Verdict:** `{verdict}`",
+        f"- **Completeness:** `{'INCOMPLETE (offline checks only — kernel nftables/TPROXY/pkill-xray NOT executed)' if has_skips else 'FULL (offline + live 5-container Docker fault-injection lab)'}`",
         f"- **Generated:** `{now_utc}`",
         f"- **Git Revision:** `{git_rev}`",
         f"- **Host OS:** `{os_info}`",
@@ -112,12 +119,25 @@ def main() -> int:
         f"- **Docker Engine:** `{docker_summary}`",
         f"- **Gateway Xray Binary:** `{xray_ver}`",
         "- **Redaction Guarantee:** Zero secrets, OAuth tokens, hostnames, usernames, or real egress IPs are recorded in this report.",
-        "",
-        "## Summary Matrix",
-        "",
-        "| Stage | Scope | Status |",
-        "| :--- | :--- | :---: |",
     ]
+    if has_skips:
+        lines.extend(
+            [
+                "",
+                "> **WARNING — INCOMPLETE VERIFICATION:** One or more live container isolation stages were skipped (`--offline-only`). "
+                "This report does **not** certify kernel `nftables`, shared-netns `TPROXY`, or `pkill -x xray` kill-switch behavior. "
+                "Re-run `make security-test` with Docker running for a `PASS` verdict.",
+            ]
+        )
+    lines.extend(
+        [
+            "",
+            "## Summary Matrix",
+            "",
+            "| Stage | Scope | Status |",
+            "| :--- | :--- | :---: |",
+        ]
+    )
     for title, scope, rc, _ in steps:
         st = "PASS" if (rc == 0 and not scope.startswith("SKIPPED")) else ("SKIP" if scope.startswith("SKIPPED") else "FAIL")
         lines.append(f"| {title} | {scope} | `{st}` |")

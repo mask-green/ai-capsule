@@ -64,14 +64,14 @@ Any external security reviewer can reproduce and verify AI Capsule's claims on a
 # 1. Interactive evaluation walkthrough (zero relay, zero tokens; leaves production profile untouched)
 make demo
 
-# 2. Offline syntax, pure-English policy, unit tests & 13 adversarial Red-Team bypass tests (30/30, 0 network calls)
+# 2. Offline syntax, pure-English policy, unit tests & 14 adversarial Red-Team bypass tests (31/31, 0 network calls)
 make test
 
 # 3. Operational diagnostic with redacted IPs & 1-line remediation hints (0 tokens)
 ./bin/capsule-us doctor
 
-# 4. Full regression suite (lint + 30/30 unit/Red-Team + 8/8 live Docker kill-switch lab)
-#    Emits a zero-secret, shareable report to logs/security-verification-report.md
+# 4. Full regression suite (lint + 31/31 unit/Red-Team + 8/8 live Docker kill-switch & UDP canary lab)
+#    Emits a zero-secret, shareable report to logs/security-verification-report.md (marks incomplete runs PARTIAL)
 make security-test
 
 # 5. Live upstream E2E + active `pkill -x xray` verification (once upstream relay/SOCKS5 is configured)

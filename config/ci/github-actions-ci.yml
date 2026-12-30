@@ -66,7 +66,7 @@ jobs:
           print("Pure-English repository check PASSED.")
           PY
 
-      - name: Run 30/30 unit & adversarial Red-Team bypass suite
+      - name: Run 31/31 unit & adversarial Red-Team bypass suite
         run: python3 -m unittest discover -s tests -v
 
       - name: Run zero-token operational doctor diagnostic

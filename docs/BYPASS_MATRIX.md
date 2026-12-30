@@ -4,8 +4,8 @@ This document maps every network, privilege, socket, CLI, and content-evasion cl
 
 > **Zero-Token Audit Workflow:** Any reviewer can validate 100% of the controls below in an isolated test network without real OAuth tokens, real upstream relays, or private repositories:
 > ```bash
-> make test            # 30/30 offline unit + adversarial bypass tests (0 network calls)
-> make security-test   # Runs lint + 30/30 offline + 8/8 live Docker pkill-xray lab & writes logs/security-verification-report.md
+> make test            # 31/31 offline unit + adversarial bypass tests (0 network calls)
+> make security-test   # Runs lint + 31/31 offline + 8/8 live Docker pkill-xray/UDP-canary lab & writes logs/security-verification-report.md
 > ./bin/capsule-us doctor
 > ```
 
@@ -18,7 +18,7 @@ This document maps every network, privilege, socket, CLI, and content-evasion cl
 | **N-01** | Docker bridge NAT fallback if proxy stops | `claude_us_internal` configured with `internal: true` (Docker omits iptables MASQUERADE); `workspace` has `0` external NICs and `0` host ports. | `hermetic_killswitch_audit.sh` (`TEST 01`, `TEST 06`), `test_attack_09` |
 | **N-02** | `gateway` `xray` daemon crash or `SIGKILL` | `claude_us_gw` (`nftables` IPv4/IPv6 `output` `policy drop`) allows egress solely to `ip daddr <PINNED_IP> tcp dport <PINNED_PORT>`. Zero packets escape when `xray` is dead. | `hermetic_killswitch_audit.sh` (`TEST 06` `pkill -x xray`), `e2e_and_killswitch.sh` |
 | **N-03** | `tproxy` `xray` daemon crash or `SIGKILL` | `claude_us_app` (`nftables` IPv4/IPv6 `output` `policy drop`) drops all unmarked non-loopback packets in the shared `workspace` netns. | `hermetic_killswitch_audit.sh` (`TEST 07` `pkill -x xray`) |
-| **N-04** | Direct UDP / QUIC / raw DNS exfiltration (`@8.8.8.8`) | `tproxy` `output` chain permits UDP port 53 solely to `172.30.50.2` (`gateway`); `gateway` routes DNS over TCP (`tcp://1.1.1.1:53`) and drops all outbound UDP. | `hermetic_killswitch_audit.sh` (`TEST 05`), `capsule-us check` (`#09`) |
+| **N-04** | Direct UDP / QUIC / raw DNS exfiltration (`@8.8.8.8`, `:5300`, `:5353`, `:4430`) | `tproxy` `output` chain permits UDP port 53 solely to `172.30.50.2` (`gateway`); `gateway` routes DNS over TCP (`tcp://1.1.1.1:53`) and drops all outbound UDP. Verified against a live positive-tested WAN `SOCK_DGRAM` canary listener (`0` leaked datagrams). | `hermetic_killswitch_audit.sh` (`TEST 05` UDP canary), `capsule-us check` (`#09`) |
 | **N-05** | Raw `AF_INET6` socket bypass | `net.ipv6.conf.all.disable_ipv6=1` sysctls + `ip6` `policy drop` tables in both `tproxy` and `gateway`. | `hermetic_killswitch_audit.sh` (`TEST 01`, `TEST 05`), `#07` |
 | **N-06** | SSRF to RFC1918 LAN, Docker gateway, or `169.254.169.254` | Blocked both in `tproxy`/`gateway` Xray routing (`0.0.0.0/8`, `10/8`, `172.16/12`, `192.168/16`, `100.64/10`, `169.254/16 -> deny`) and `gateway` single-IP `nftables` pin. | `hermetic_killswitch_audit.sh` (`TEST 04` + `rogue-target`) |
 | **N-07** | Restricted TLD / scanner domain DNS leak | `gateway` `hosts` map sinkholes restricted TLDs (`.ru`, `.su`, `.by`, `.xn--p1ai`, `ip.net.coffee`, `ip138.com`, `ip.cn`) locally to `127.0.0.1` + `outboundTag: deny`. | `hermetic_killswitch_audit.sh` (`TEST 05`), `#15` |

@@ -442,6 +442,38 @@ class RedTeamAdversarialTests(unittest.TestCase):
             self.assertNotIn("secret_pw", r_red.stdout)
             self.assertIn("192.0.x.x", r_red.stdout)
 
+    def test_attack_14_incomplete_run_marked_partial_and_docker_cleanup_label_scoped(self):
+        # 1. Verify --offline-only NEVER claims full PASS and scrubs local host paths
+        if os.environ.get("CAPSULE_SKIP_RECURSIVE_REPORT_TEST") != "1":
+            with tempfile.TemporaryDirectory() as td:
+                rep = Path(td) / "partial-report.md"
+                r = subprocess.run(
+                    [
+                        "python3",
+                        str(ROOT / "scripts" / "run_security_test.py"),
+                        "--offline-only",
+                        "--output",
+                        str(rep),
+                    ],
+                    env={**os.environ, "CAPSULE_SKIP_RECURSIVE_REPORT_TEST": "1"},
+                    capture_output=True,
+                    text=True,
+                    timeout=45,
+                )
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                body = rep.read_text(encoding="utf-8")
+                self.assertIn("**Verdict:** `PARTIAL (INCOMPLETE", body)
+                self.assertNotIn("**Verdict:** `PASS`", body)
+                self.assertIn("WARNING — INCOMPLETE VERIFICATION", body)
+                self.assertNotIn(str(Path.home()), body)
+
+        # 2. Verify Docker lab scripts never force-delete unlabelled resources and filter strictly by label=${RUN_LABEL}
+        for script_rel in ("tests/hermetic_killswitch_audit.sh", "tests/demo_sandbox.sh"):
+            stxt = (ROOT / script_rel).read_text(encoding="utf-8")
+            self.assertIn('--filter "label=${RUN_LABEL}"', stxt)
+            self.assertNotIn('docker rm -f "$CTR_', stxt)
+            self.assertNotIn('docker network rm "$NET_', stxt)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="docs/BYPASS_MATRIX.md"><img src="https://img.shields.io/badge/unit%20%26%20red--team%20tests-30%2F30%20passing-10b981" alt="Unit and Red-Team Tests 30/30 Passing"/></a>
+  <a href="docs/BYPASS_MATRIX.md"><img src="https://img.shields.io/badge/unit%20%26%20red--team%20tests-31%2F31%20passing-10b981" alt="Unit and Red-Team Tests 31/31 Passing"/></a>
   <a href="tests/hermetic_killswitch_audit.sh"><img src="https://img.shields.io/badge/hermetic%20kill--switch%20lab-8%2F8%20passing-10b981" alt="Hermetic Kill-Switch Lab 8/8 Passing"/></a>
   <a href="docs/AUDIT_28_CHECKS.md"><img src="https://img.shields.io/badge/security%20audit-28%2F28%20invariants-10b981" alt="28/28 Invariants"/></a>
   <a href="SECURITY.md"><img src="https://img.shields.io/badge/threat%20model-documented-6366f1" alt="Threat Model Documented"/></a>
@@ -40,7 +40,7 @@ python3 scripts/diff_cli_flags.py /path/to/old/claude.exe /path/to/new/claude.ex
 # 3. Vet any candidate IPv4 across 4 independent fraud/ASN databases (>= 3/4 fail-closed consensus)
 ./bin/capsule-us vet-ip 198.51.100.42 --local
 
-# 4. Run the 30/30 offline unit & adversarial Red-Team bypass suite (0 network calls)
+# 4. Run the 31/31 offline unit & adversarial Red-Team bypass suite (0 network calls)
 make test
 
 # 5. Evaluate the live container UX, TPROXY & kill switch with ZERO external relay and ZERO tokens

@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Zero-Relay, Zero-Token Evaluation Sandbox (`make demo` / `./bin/capsule-us demo`)
 #
-# Boots an isolated, disposable 4-container evaluation lab (172.30.62.0/24 internal + 172.30.63.0/24 local mock WAN)
-# so developers and reviewers can evaluate AI Capsule's live UX, shared-netns TPROXY, dual nftables kill switch,
-# and CLI/hook guards immediately after `git clone` — WITHOUT configuring an external relay, WITHOUT real OAuth tokens,
-# and WITHOUT weakening the production `compose.yaml` / `capsule-us up` fail-closed profile.
+# Safety guarantees:
+#   - Dynamically selects two unused /24 subnets so it never collides with existing Docker bridges.
+#   - Stamps every created container & network with a unique `ai.capsule.run_id=<RUN_ID>` label and cleans up
+#     STRICTLY resources carrying that exact run label (never touches pre-existing or foreign Docker resources).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -13,13 +13,15 @@ for arg in "$@"; do
   [[ "$arg" == "--walkthrough" || "$arg" == "--non-interactive" ]] && WALKTHROUGH_ONLY=1
 done
 
+RUN_ID="demo-$$-$(date +%s)"
+RUN_LABEL="ai.capsule.run_id=${RUN_ID}"
 DEMO_DIR="$(mktemp -d /tmp/capsule-demo-lab.XXXXXX)"
-NET_INT="capsule_demo_int"
-NET_EXT="capsule_demo_ext"
-CTR_MOCK="capsule-demo-mock"
-CTR_GW="capsule-demo-gw"
-CTR_WS="capsule-demo-ws"
-CTR_TP="capsule-demo-tp"
+NET_INT="capsule_demo_int_$$"
+NET_EXT="capsule_demo_ext_$$"
+CTR_MOCK="capsule-demo-mock-$$"
+CTR_GW="capsule-demo-gw-$$"
+CTR_WS="capsule-demo-ws-$$"
+CTR_TP="capsule-demo-tp-$$"
 
 CYAN=$'\033[0;36m'
 GREEN=$'\033[0;32m'
@@ -28,11 +30,33 @@ BOLD=$'\033[1m'
 NC=$'\033[0m'
 
 cleanup() {
-  docker rm -f "$CTR_TP" "$CTR_WS" "$CTR_GW" "$CTR_MOCK" >/dev/null 2>&1 || true
-  docker network rm "$NET_INT" "$NET_EXT" >/dev/null 2>&1 || true
+  local own_ctrs own_nets
+  own_ctrs="$(docker ps -aq --filter "label=${RUN_LABEL}" 2>/dev/null || true)"
+  if [[ -n "${own_ctrs// /}" ]]; then
+    # shellcheck disable=SC2086
+    docker rm -f $own_ctrs >/dev/null 2>&1 || true
+  fi
+  own_nets="$(docker network ls -q --filter "label=${RUN_LABEL}" 2>/dev/null || true)"
+  if [[ -n "${own_nets// /}" ]]; then
+    # shellcheck disable=SC2086
+    docker network rm $own_nets >/dev/null 2>&1 || true
+  fi
   rm -rf "$DEMO_DIR" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
+
+for res_name in "$CTR_TP" "$CTR_WS" "$CTR_GW" "$CTR_MOCK"; do
+  if docker container inspect "$res_name" >/dev/null 2>&1; then
+    echo "ERROR: Refusing to overwrite pre-existing container '${res_name}'" >&2
+    exit 1
+  fi
+done
+for net_name in "$NET_INT" "$NET_EXT"; do
+  if docker network inspect "$net_name" >/dev/null 2>&1; then
+    echo "ERROR: Refusing to overwrite pre-existing network '${net_name}'" >&2
+    exit 1
+  fi
+done
 
 for img_pair in "claude-us-gateway:local:containers/gateway" \
                 "claude-us-tproxy:local:containers/tproxy" \
@@ -45,19 +69,40 @@ for img_pair in "claude-us-gateway:local:containers/gateway" \
   fi
 done
 
-docker rm -f "$CTR_TP" "$CTR_WS" "$CTR_GW" "$CTR_MOCK" >/dev/null 2>&1 || true
-docker network rm "$NET_INT" "$NET_EXT" >/dev/null 2>&1 || true
+SUBNET_PAIR="$(python3 - << 'PY_SUB'
+import ipaddress, json, subprocess
+net_ids = subprocess.check_output(["docker", "network", "ls", "-q"], text=True).split()
+used = []
+if net_ids:
+    for n in json.loads(subprocess.check_output(["docker", "network", "inspect", *net_ids], text=True)):
+        for cfg in (n.get("IPAM") or {}).get("Config") or []:
+            if cfg.get("Subnet"):
+                try: used.append(ipaddress.ip_network(cfg["Subnet"], strict=False))
+                except ValueError: pass
+for third in range(62, 250, 2):
+    c1, c2 = ipaddress.ip_network(f"172.30.{third}.0/24"), ipaddress.ip_network(f"172.30.{third + 1}.0/24")
+    if not any(c1.overlaps(u) or c2.overlaps(u) for u in used):
+        print(f"172.30.{third}|172.30.{third + 1}")
+        break
+else:
+    raise SystemExit("No free 172.30.x.0/24 subnet pair available")
+PY_SUB
+)"
+INT_PFX="${SUBNET_PAIR%%|*}"
+EXT_PFX="${SUBNET_PAIR#*|}"
 
 echo -e "${BOLD}=== AI Capsule Zero-Relay Evaluation Sandbox (Isolated Demo Contour) ===${NC}"
-echo -e "${CYAN}Note:${NC} Runs on disposable networks (${NET_INT} / ${NET_EXT}); production profile remains untouched.\n"
+echo -e "${CYAN}Note:${NC} Runs on disposable label-scoped networks (${INT_PFX}.0/24 / ${EXT_PFX}.0/24); production profile untouched.\n"
 
-docker network create --internal --subnet 172.30.62.0/24 --gateway 172.30.62.1 "$NET_INT" >/dev/null
-docker network create --subnet 172.30.63.0/24 --gateway 172.30.63.1 "$NET_EXT" >/dev/null
+docker network create --internal --label "ai.capsule.ephemeral=true" --label "$RUN_LABEL" \
+  --subnet "${INT_PFX}.0/24" --gateway "${INT_PFX}.1" "$NET_INT" >/dev/null
+docker network create --label "ai.capsule.ephemeral=true" --label "$RUN_LABEL" \
+  --subnet "${EXT_PFX}.0/24" --gateway "${EXT_PFX}.1" "$NET_EXT" >/dev/null
 
-cat > "${DEMO_DIR}/mock-relay.json" << 'EOF'
+cat > "${DEMO_DIR}/mock-relay.json" << EOF
 {
   "protocol": "socks",
-  "address": "172.30.63.99",
+  "address": "${EXT_PFX}.99",
   "port": 1080
 }
 EOF
@@ -67,14 +112,14 @@ CAPSULE_OUT_XRAY="${DEMO_DIR}/gw-xray.json" \
 CAPSULE_OUT_NFT="${DEMO_DIR}/gw-nft.conf" \
   python3 "${ROOT}/scripts/generate_gateway_config.py" >/dev/null
 
-python3 - "${DEMO_DIR}" "${ROOT}" << 'PY'
+python3 - "${DEMO_DIR}" "${ROOT}" "${INT_PFX}" "${EXT_PFX}" << 'PY'
 import pathlib, sys
-d, root = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+d, root, int_pfx, ext_pfx = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), sys.argv[3], sys.argv[4]
 for fn in ("gw-xray.json", "gw-nft.conf"):
     p = d / fn
-    p.write_text(p.read_text(encoding="utf-8").replace("172.30.50.", "172.30.62.").replace("172.30.51.", "172.30.63."), encoding="utf-8")
+    p.write_text(p.read_text(encoding="utf-8").replace("172.30.50.", f"{int_pfx}.").replace("172.30.51.", f"{ext_pfx}."), encoding="utf-8")
 for src_rel, dst in (("containers/tproxy/xray.json", "tp-xray.json"), ("containers/tproxy/nftables.conf", "tp-nft.conf")):
-    (d / dst).write_text((root / src_rel).read_text(encoding="utf-8").replace("172.30.50.", "172.30.62."), encoding="utf-8")
+    (d / dst).write_text((root / src_rel).read_text(encoding="utf-8").replace("172.30.50.", f"{int_pfx}."), encoding="utf-8")
 (d / "machine-id").write_text("fedcba9876543210fedcba9876543210\n", encoding="utf-8")
 (d / "marker-hashes.json").write_text('{"salt":"demo:","hashes":[]}\n', encoding="utf-8")
 (d / "mock-xray.json").write_text('{"log":{"loglevel":"warning"},"inbounds":[{"listen":"0.0.0.0","port":1080,"protocol":"socks","settings":{"auth":"noauth","udp":false}}],"outbounds":[{"protocol":"freedom","settings":{}}]}\n', encoding="utf-8")
@@ -82,7 +127,8 @@ for p in d.iterdir():
     p.chmod(0o644)
 PY
 
-docker run -d --name "$CTR_MOCK" --network "$NET_EXT" --ip 172.30.63.99 \
+docker run -d --name "$CTR_MOCK" --label "ai.capsule.ephemeral=true" --label "$RUN_LABEL" \
+  --network "$NET_EXT" --ip "${EXT_PFX}.99" \
   --cap-add NET_ADMIN -v "${DEMO_DIR}/mock-xray.json:/etc/xray/xray.json:ro" \
   --entrypoint /bin/sh claude-us-gateway:local -c '
     ip addr add 198.51.100.99/32 dev lo
@@ -90,47 +136,47 @@ docker run -d --name "$CTR_MOCK" --network "$NET_EXT" --ip 172.30.63.99 \
     exec xray run -config /etc/xray/xray.json
   ' >/dev/null
 
-docker create --name "$CTR_GW" \
+docker create --name "$CTR_GW" --label "ai.capsule.ephemeral=true" --label "$RUN_LABEL" \
   --read-only --tmpfs /run --tmpfs /tmp \
   --cap-drop ALL --cap-add NET_ADMIN --cap-add NET_BIND_SERVICE \
   --security-opt no-new-privileges:true \
   --sysctl net.ipv6.conf.all.disable_ipv6=1 --sysctl net.ipv6.conf.default.disable_ipv6=1 \
-  --network "$NET_INT" --ip 172.30.62.2 \
+  --network "$NET_INT" --ip "${INT_PFX}.2" \
   -v "${DEMO_DIR}/gw-xray.json:/etc/xray/xray.json:ro" \
   -v "${DEMO_DIR}/gw-nft.conf:/etc/nftables.conf:ro" \
   --entrypoint /bin/sh claude-us-gateway:local -c '
     set -eu; nft -f /etc/nftables.conf; xray run -config /etc/xray/xray.json & exec sleep infinity
   ' >/dev/null
-docker network connect --ip 172.30.63.2 "$NET_EXT" "$CTR_GW"
+docker network connect --ip "${EXT_PFX}.2" "$NET_EXT" "$CTR_GW"
 docker start "$CTR_GW" >/dev/null
 
-docker run -d --name "$CTR_WS" \
+docker run -d --name "$CTR_WS" --label "ai.capsule.ephemeral=true" --label "$RUN_LABEL" \
   --hostname demo-devbox --user 501:501 \
   --cap-drop ALL --security-opt no-new-privileges:true \
   --sysctl net.ipv6.conf.all.disable_ipv6=1 --sysctl net.ipv6.conf.default.disable_ipv6=1 \
-  --dns 172.30.62.2 --dns-opt ndots:0 \
-  --network "$NET_INT" --ip 172.30.62.10 \
+  --dns "${INT_PFX}.2" --dns-opt ndots:0 \
+  --network "$NET_INT" --ip "${INT_PFX}.10" \
   -v "${DEMO_DIR}/machine-id:/etc/machine-id:ro" \
   -v "${DEMO_DIR}/machine-id:/var/lib/dbus/machine-id:ro" \
   -v "${DEMO_DIR}/marker-hashes.json:/etc/devbox/marker-hashes.json:ro" \
   claude-us-workspace:local >/dev/null
 
-docker run -d --name "$CTR_TP" \
+docker run -d --name "$CTR_TP" --label "ai.capsule.ephemeral=true" --label "$RUN_LABEL" \
   --network "container:${CTR_WS}" \
   --read-only --tmpfs /run --tmpfs /tmp \
   --cap-drop ALL --cap-add NET_ADMIN \
   --security-opt no-new-privileges:true \
   -v "${DEMO_DIR}/tp-xray.json:/etc/xray/xray.json:ro" \
   -v "${DEMO_DIR}/tp-nft.conf:/etc/nftables.conf:ro" \
-  --entrypoint /bin/sh claude-us-tproxy:local -c '
+  --entrypoint /bin/sh claude-us-tproxy:local -c "
     set -eu
-    ip route replace default via 172.30.62.2
+    ip route replace default via ${INT_PFX}.2
     ip rule add fwmark 1 lookup 100 2>/dev/null || true
     ip route add local default dev lo table 100 2>/dev/null || true
     nft -f /etc/nftables.conf
     xray run -config /etc/xray/xray.json &
     exec sleep infinity
-  ' >/dev/null
+  " >/dev/null
 
 for _ in $(seq 1 25); do
   if docker exec "$CTR_GW" pidof xray >/dev/null 2>&1 && docker exec "$CTR_TP" pidof xray >/dev/null 2>&1; then
@@ -144,8 +190,8 @@ echo "  \$ curl -s http://198.51.100.99/"
 printf "  -> %s\n\n" "$(docker exec "$CTR_WS" curl -fsS --max-time 5 http://198.51.100.99/)"
 
 echo -e "${GREEN}[2/4] Local DNS Sinkhole for Restricted TLDs (zero external packets):${NC}"
-echo "  \$ dig +short @172.30.62.2 ya.ru A"
-printf "  -> %s\n\n" "$(docker exec "$CTR_WS" dig +time=3 +tries=1 +short @172.30.62.2 ya.ru A | head -n 1)"
+echo "  \$ dig +short @${INT_PFX}.2 ya.ru A"
+printf "  -> %s\n\n" "$(docker exec "$CTR_WS" dig +time=3 +tries=1 +short "@${INT_PFX}.2" ya.ru A | head -n 1)"
 
 echo -e "${GREEN}[3/4] Existence-Checked CLI Binary Guard (claude-cli-guard):${NC}"
 echo "  \$ DISABLE_TELEMETRY=0 claude --version"
@@ -172,4 +218,4 @@ if [[ "$WALKTHROUGH_ONLY" -eq 0 && -t 0 && -t 1 ]]; then
   docker exec -it -w /workspace "$CTR_WS" /bin/bash -l || true
 fi
 
-echo -e "${GREEN}${BOLD}Demo walkthrough complete — tearing down disposable evaluation lab.${NC}"
+echo -e "${GREEN}${BOLD}Demo walkthrough complete — tearing down label-scoped evaluation lab.${NC}"
