@@ -3,10 +3,13 @@ name: Security, macOS & Supply-Chain CI
 on:
   push:
     branches: [main]
-    tags: ["v*"]
   pull_request:
     branches: [main]
   workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -61,8 +64,9 @@ jobs:
         run: ./bin/capsule-us doctor
 
   macos-host-verification:
-    name: Native macOS 15 (arm64) Host, Bash 3.2 & 36/36 Suite
-    runs-on: macos-15
+    name: Native macOS (arm64) Host, Bash 3.2 & 36/36 Suite
+    runs-on: macos-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout repository
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -94,7 +98,7 @@ jobs:
 
   hermetic-docker-killswitch-e2e:
     name: Hermetic 5-Container Kill-Switch Lab, SPDX SBOM & Trivy Scan
-    needs: [lint-and-test, macos-host-verification]
+    needs: lint-and-test
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
