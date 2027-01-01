@@ -71,3 +71,15 @@ While interactive CLI turns refresh short-lived `accessToken` (`expiresAt`, ~8h 
 - **Accidental Reset Shield:** While `refreshToken` is valid, `claude-cli-guard` and `content-guard.py` block `claude logout` and `claude auth login` so an accidental command never invalidates a live token or triggers unnecessary 2FA challenges.
 - **Proactive 72h Advisory & Calm `AUTH_EXPIRED` State:** Check `#23` tracks `token_ttl` in hours. Once the 30-day ceiling passes while the capsule is idle, `capsule-us-daily-audit` logs `AUTH_EXPIRED` (`27/28 PASS`) instead of firing false-alarm `CRITICAL` infrastructure alerts.
 - **1-Click Browser Renewal:** Once `refreshTokenExpiresAt <= now`, `claude-cli-guard` automatically unlocks `claude auth login`. Opening the resulting URL via `./bin/capsule-us open '<url>'` inside the authenticated isolated Chrome session renews a fresh 30-day token in one click (`Authorize`) without password re-entry or SMS 2FA.
+
+---
+
+## 6. Companion Browser Contour & Active Web Anti-Fraud (`Sift`)
+
+Unlike ephemeral headless browsers or antidetect wrappers, `bin/capsule-us-browser` runs the host's native Google Chrome binary inside a dedicated isolated user-data directory (`browser-profile`) routed over `127.0.0.1:18085` with `DoH=off`, `WebRTC UDP=off`, `MediaRouter=off`, `geolocation=2`, `ext=0`, and zero CDP automation flags (`navigator.webdriver === false`).
+
+This design is intentional because `claude.ai` actively ships third-party fraud-detection telemetry (**`Sift`**, e.g. `s-122.js`) alongside session checks, collecting screen dimensions, timezone, and audio/WebGL rendering signatures to recognize returning hardware and browsers:
+
+1. **Do not strip or block `Sift` scripts:** Keep zero third-party extensions (`ext=0`, verified by check `#21`); blocking or mutating anti-fraud scripts raises anomaly scores rather than lowering them.
+2. **Do not spoof WebGL/canvas or force software rendering (`SwiftShader`):** Preserve a consistent, genuine hardware rendering profile with matching `en-US` locale and `America/New_York` timezone across sessions.
+3. **Strict 1-Profile = 1-Account Isolation:** Never sign unrelated or previously suspended accounts into the same `browser-profile` (or into the host's regular Chrome), as persistent `Sift` device/rendering fingerprints can link accounts across sessions.

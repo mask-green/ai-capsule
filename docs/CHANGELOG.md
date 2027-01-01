@@ -2,6 +2,13 @@
 
 All notable architectural and hardening milestones of **AI Capsule** are documented in this file.
 
+## [v1.5.3] — 2026-12-31
+### Added
+- **Physical Apple Silicon `macOS (arm64)` + `Docker Desktop` Full Verification Report (`docs/VERIFIED_MACOS_ARM64_REPORT.md`):** Executed the complete `make security-test` suite (`36/36` offline unit/Red-Team + `8/8` live 5-container `nftables`/`TPROXY`/`SOCK_DGRAM`/`pkill -x xray` fault-injection lab) against freshly built container images (`CAPSULE_LAB_IMAGE_TAG`) on physical Apple Silicon `macOS (arm64)` with `Docker Desktop` (`linux/arm64`) and committed the zero-secret `Verdict: PASS` baseline report.
+- **Fail-Closed `exit 2` on `PARTIAL` (`--offline-only`) Runs (`scripts/run_security_test.py`, `.github/workflows/ci.yml`):** Incomplete verification runs (`--offline-only`) now exit with status code `2` by default (`0 = PASS`, `1 = FAIL`, `2 = PARTIAL`) so automated pipelines never mistake a skipped live Docker lab for full certification (with explicit `--allow-partial-exit-zero` opt-in when needed).
+- **Full 3-Image OS + Library Trivy Scans & Automated GitHub Releases (`.github/workflows/ci.yml`, `tests/test_guards.py`):** Expanded Trivy `vuln-type: os,library` (`HIGH,CRITICAL`) advisory reports to cover all three images (`trivy-{gateway,tproxy,workspace}-advisories.txt`, enforced by unit test) and added a least-privilege `publish-release` job (`github-actions[bot]`) that publishes official GitHub Releases on `v*` tags attaching `SHA256SUMS.txt`, all 3 SPDX SBOMs, all 3 Trivy reports, and both Linux + macOS verification reports once all CI jobs succeed.
+- **Linear `O(N)` Underscore Marker Guard, Instant `zTXt` Bomb Short-Circuit & `Sift` Browser Guidance (`containers/workspace/content-guard.py`, `docs/ARCHITECTURE.md`):** Hardened `has_forbidden_token_hash()` to split underscore-delimited identifiers in a single `O(N)` pass without regex backtracking on multi-MiB blobs, short-circuited oversized PNG `zTXt` chunks immediately before scanning the first `1 MiB` prefix, and documented active `Sift` (`s-122.js`) companion-browser isolation rules.
+
 ## [v1.5.2] — 2026-12-30
 ### Added
 - **Native `macos-latest` (`arm64`) CI Job & Explicit Platform Verification Matrix (`.github/workflows/ci.yml`, `SECURITY.md`):** Added native Apple Silicon macOS runner verification covering stock `/bin/bash 3.2.57`, `plutil -lint`, `capsule-us-browser --init-only`, `capsule-us doctor`, live `age` round-trip restore, and `PARTIAL` report honesty, alongside a transparent scope table distinguishing cloud CI guarantees from local `macOS + Docker Desktop` certification.

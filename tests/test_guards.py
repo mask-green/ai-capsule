@@ -405,6 +405,11 @@ class ContentGuardTests(unittest.TestCase):
                     f"GitHub Action '{ref}' in {wf.relative_to(ROOT)} must be pinned to a 40-char commit SHA",
                 )
 
+        ci_txt = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        for img_short in ("gateway", "tproxy", "workspace"):
+            self.assertIn(f"logs/sbom-{img_short}.spdx.json", ci_txt)
+            self.assertIn(f"logs/trivy-{img_short}-advisories.txt", ci_txt)
+
 
 if __name__ == "__main__":
     unittest.main()

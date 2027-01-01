@@ -76,7 +76,7 @@ Full write-up: **[`docs/RESEARCH_FINDINGS.md`](docs/RESEARCH_FINDINGS.md)**
 
 ## How AI Capsule Compares
 
-| Capability | Shell `HTTP_PROXY` | Generic Docker Devbox | Antidetect Browsers | Cloud Remote Desktop | **AI Capsule (`v1.5.2`)** |
+| Capability | Shell `HTTP_PROXY` | Generic Docker Devbox | Antidetect Browsers | Cloud Remote Desktop | **AI Capsule (`v1.5.3`)** |
 | :--- | :---: | :---: | :---: | :---: | :---: |
 | **Zero `*_PROXY` Env Leakage (Kernel `TPROXY`)** | No | No | N/A | Yes | **Yes** |
 | **Dual Independent `nftables` Kill Switches (v4+v6)** | No | No | No | No | **Yes (`tproxy` + `gateway`)** |
@@ -247,6 +247,8 @@ make check
 ./bin/capsule-us open 'https://claude.ai/oauth/authorize?...'
 ```
 
+> **Companion Browser Hygiene (`Sift`):** `claude.ai` runs active client-side fraud telemetry (`Sift`, e.g. `s-122.js`) that fingerprints screen geometry, timezone, and WebGL/audio rendering. Keep a single native, extension-free (`ext=0`) browser profile per account—do not block anti-fraud scripts, do not force `SwiftShader`/WebGL spoofing, and never mix multiple accounts in the same profile (see [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md#6-companion-browser-contour--active-web-anti-fraud-sift)).
+
 ### 5. Configure `age` Keychain Identity Backups
 ```bash
 age-keygen 2>/dev/null | awk '
@@ -290,7 +292,8 @@ age-keygen 2>/dev/null | awk '
 - [**5 Field Discoveries (`docs/RESEARCH_FINDINGS.md`)**](docs/RESEARCH_FINDINGS.md) — Empirical findings from auditing compiled Bun CLI agents and multi-hop residential tunnels.
 - [**28/28 Audit Reference (`docs/AUDIT_28_CHECKS.md`)**](docs/AUDIT_28_CHECKS.md) — Complete specification and troubleshooting guide for every audit invariant.
 - [**iOS / iPadOS Companion Guide (`docs/IOS_COMPANION_SETUP.md`)**](docs/IOS_COMPANION_SETUP.md) — Pairing a mobile App Store contour (`Global` packet tunnel, Private Relay & CoreLocation locks, Keychain persistence).
-- [**Changelog (`docs/CHANGELOG.md`)**](docs/CHANGELOG.md) — Hardening milestones from `v1.0.0` through `v1.5.2`.
+- [**Physical Apple Silicon macOS Verification Report (`docs/VERIFIED_MACOS_ARM64_REPORT.md`)**](docs/VERIFIED_MACOS_ARM64_REPORT.md) — Reproducible `Verdict: PASS` (`36/36` + `8/8`) from a physical `macOS (arm64)` host running `Docker Desktop`.
+- [**Changelog (`docs/CHANGELOG.md`)**](docs/CHANGELOG.md) — Hardening milestones from `v1.0.0` through `v1.5.3`.
 - [**Security Policy & Threat Model (`SECURITY.md`)**](SECURITY.md) — Formal In-Scope Guarantees vs. Explicit Out-of-Scope Non-Goals and vulnerability disclosure.
 
 ---

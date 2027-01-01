@@ -18,6 +18,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+IMG_TAG="${CAPSULE_LAB_IMAGE_TAG:-local}"
 RUN_ID="hermetic-$$-$(date +%s)"
 RUN_LABEL="ai.capsule.run_id=${RUN_ID}"
 LAB_DIR="$(mktemp -d /tmp/capsule-hermetic-lab.XXXXXX)"
@@ -63,9 +64,9 @@ for net_name in "$NET_INT" "$NET_EXT"; do
 done
 
 # Ensure images exist
-for img_pair in "claude-us-gateway:local:containers/gateway" \
-                "claude-us-tproxy:local:containers/tproxy" \
-                "claude-us-workspace:local:containers/workspace"; do
+for img_pair in "claude-us-gateway:${IMG_TAG}:containers/gateway" \
+                "claude-us-tproxy:${IMG_TAG}:containers/tproxy" \
+                "claude-us-workspace:${IMG_TAG}:containers/workspace"; do
   img="${img_pair%:*}"
   ctx="${img_pair##*:}"
   if ! docker image inspect "$img" >/dev/null 2>&1; then
@@ -157,7 +158,7 @@ PY_PATCH
 # 3. Launch unauthorized `rogue-target` (${EXT_PFX}.200) running BOTH a TCP (:8080) and multi-port UDP (:5300, :5353, :4430) canary server
 docker run -d --name "$CTR_ROGUE" --label "ai.capsule.ephemeral=true" --label "$RUN_LABEL" \
   --network "$NET_EXT" --ip "${EXT_PFX}.200" \
-  --entrypoint python3 claude-us-workspace:local -c '
+  --entrypoint python3 "claude-us-workspace:${IMG_TAG}" -c '
 import pathlib, selectors, socket
 
 sel = selectors.DefaultSelector()
@@ -201,7 +202,7 @@ while True:
 docker run -d --name "$CTR_MOCK" --label "ai.capsule.ephemeral=true" --label "$RUN_LABEL" \
   --network "$NET_EXT" --ip "${EXT_PFX}.99" \
   --cap-add NET_ADMIN -v "${LAB_DIR}/mock-upstream-xray.json:/etc/xray/xray.json:ro" \
-  --entrypoint /bin/sh claude-us-gateway:local -c '
+  --entrypoint /bin/sh "claude-us-gateway:${IMG_TAG}" -c '
     ip addr add 198.51.100.99/32 dev lo
     (while true; do printf "HTTP/1.1 200 OK\r\nContent-Length: 25\r\nConnection: close\r\n\r\nHERMETIC_TUNNEL_REACHED!\n" | nc -l -s 198.51.100.99 -p 80 >/dev/null 2>&1 || true; done) &
     exec xray run -config /etc/xray/xray.json
@@ -216,7 +217,7 @@ docker create --name "$CTR_GW" --label "ai.capsule.ephemeral=true" --label "$RUN
   --network "$NET_INT" --ip "${INT_PFX}.2" \
   -v "${LAB_DIR}/gw-xray.json:/etc/xray/xray.json:ro" \
   -v "${LAB_DIR}/gw-nft.conf:/etc/nftables.conf:ro" \
-  --entrypoint /bin/sh claude-us-gateway:local -c '
+  --entrypoint /bin/sh "claude-us-gateway:${IMG_TAG}" -c '
     set -eu
     xray run -test -config /etc/xray/xray.json
     nft -f /etc/nftables.conf
@@ -236,7 +237,7 @@ docker run -d --name "$CTR_WS" --label "ai.capsule.ephemeral=true" --label "$RUN
   -v "${LAB_DIR}/machine-id:/etc/machine-id:ro" \
   -v "${LAB_DIR}/machine-id:/var/lib/dbus/machine-id:ro" \
   -v "${LAB_DIR}/marker-hashes.json:/etc/devbox/marker-hashes.json:ro" \
-  claude-us-workspace:local >/dev/null
+  "claude-us-workspace:${IMG_TAG}" >/dev/null
 
 docker run -d --name "$CTR_TP" --label "ai.capsule.ephemeral=true" --label "$RUN_LABEL" \
   --network "container:${CTR_WS}" \
@@ -245,7 +246,7 @@ docker run -d --name "$CTR_TP" --label "ai.capsule.ephemeral=true" --label "$RUN
   --security-opt no-new-privileges:true \
   -v "${LAB_DIR}/tp-xray.json:/etc/xray/xray.json:ro" \
   -v "${LAB_DIR}/tp-nft.conf:/etc/nftables.conf:ro" \
-  --entrypoint /bin/sh claude-us-tproxy:local -c "
+  --entrypoint /bin/sh "claude-us-tproxy:${IMG_TAG}" -c "
     set -eu
     xray run -test -config /etc/xray/xray.json
     i=0

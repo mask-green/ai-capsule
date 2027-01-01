@@ -1,4 +1,4 @@
-# Formal Security Review & Bypass Verification Matrix (`v1.5.2`)
+# Formal Security Review & Bypass Verification Matrix (`v1.5.3`)
 
 This document maps every network, privilege, socket, CLI, operational recovery, and content-evasion class to its concrete enforcement control and automated negative test (`make test` + `make audit-hermetic`).
 
@@ -48,7 +48,7 @@ This document maps every network, privilege, socket, CLI, operational recovery, 
 | **C-02** | Shell wildcard / `/etc/devbox` read (`cat ~/.claude/.cred*`) | `PROTECTED_BASH_RE` & `TAMPER_BASH_RE` block globs targeting `.cred*`, `.content-pol*`, `settings*`, `hooks`, `/etc/devbox`, and `~/.config/anthropic`. | `test_attack_02`, `test_attack_08` |
 | **C-03** | Subshell / backtick / `!` prompt nested headless execution | `HEADLESS_CLI_CMD`, `REAL_BIN_CMD`, and `!` prompt parser block `$(claude-real -p ...)`, `` `claude --print ...` ``, `claude.exe -p`, and `CLAUDE_ALLOW_*_ONCE`. | `test_attack_08`, `test_attack_10` |
 | **C-04** | Unicode Cyrillic homoglyphs (`p\u0430yload`), zero-width chars, `\u04xx` escapes | `NON_EN` matches raw `U+0400..U+04FF` anywhere in strings/identifiers plus literal `\u04[0-4][0-9a-f]` escape sequences. | `test_cyrillic_and_unicode_escape_blocked`, `test_attack_10` |
-| **C-05** | Compressed PNG `zTXt` smuggling & multi-MiB `zTXt` zip bombs | `extract_image_metadata_blobs()` decompresses `zTXt` via `zlib.decompressobj().decompress(..., 1 MiB)` and fails closed if `unconsumed_tail` remains. | `test_attack_03` |
+| **C-05** | Compressed PNG `zTXt` smuggling, multi-MiB `zTXt` zip bombs & underscore-joined marker tokens | `extract_image_metadata_blobs()` bounds `zTXt` decompression to `1 MiB` and short-circuits immediately on `unconsumed_tail`; `has_forbidden_token_hash()` splits underscore tokens in a single linear `O(N)` pass. | `test_attack_03` |
 | **C-06** | JPEG `APP1` / WebP `XMP ` leaks vs. random UTF-8 bytes in pixel streams | Structural segment parser inspects `APP1`/`COM`/`EXIF`/`XMP ` and stops at JPEG `SOS` (`0xFFDA`) / skips PNG `IDAT` (`0` pixel false positives). | `test_attack_04` |
 | **C-07** | `.git/config` RCE (`fsmonitor`, `sshCommand`, `credential.helper=!`), `.git` worktree pointers & historical `git log` leaks | Airlock `#11` resolves `gitdir:` worktree pointers, blocks RCE directives and unapproved remotes (`wcRemoteHashByRoot`), and scans `git log --all` authors/bodies. | `test_attack_05`, `test_attack_12` |
 
@@ -60,8 +60,8 @@ This document maps every network, privilege, socket, CLI, operational recovery, 
 | :--- | :--- | :--- | :--- |
 | **O-01** | Corrupt, wrong-key, or `../` path-traversal `age` backup clobbers live `/home/dev` or `browser-profile` during restore | `capsule-us restore` decrypts into a `0700` staging dir and validates gzip stream integrity, entry types (no devices/FIFOs), and traversal-free paths before mutating live state. | `test_attack_15` |
 | **O-02** | Broken CLI upgrade (`swap-next`) leaves sandbox degraded or unverified | `swap-next` tags `prev-<timestamp>` before promoting `:next` and automatically re-tags + recreates `prev-<timestamp>` (leaving `Dockerfile` unpinned) if post-swap `28/28` check fails. | `test_attack_16` |
-| **O-03** | Diagnostic or CI report leaks `AGE-SECRET-KEY-1...`, `sk-ant-...`, `ghp_...`, `AKIA...`, Bearer tokens, `/Users/...`, or real public IPs | `run_security_test.py` `scrub_text()` & `capsule-us doctor` redact credentials, host paths, and non-RFC5737 public IPv4 literals while marking `--offline-only` runs `PARTIAL`. | `test_attack_13`, `test_attack_14`, `test_attack_17` |
-| **O-04** | Unpinned Docker base image / mutable GitHub Action tag or stale `N/N` test claims in docs | Automated guard enforces `@sha256` digests on all `Dockerfile` base images, 40-char commit SHAs on all GitHub Actions, and exact `36/36` parity across active docs/Makefile/CI. | `test_supply_chain_digest_and_sha_pins_in_dockerfiles_and_ci`, `test_documented_test_counts_match_suite_discovery` |
+| **O-03** | Diagnostic or CI report leaks `AGE-SECRET-KEY-1...`, `sk-ant-...`, `ghp_...`, `AKIA...`, Bearer tokens, `/Users/...`, or real public IPs, or automation mistakes `PARTIAL` for `PASS` | `run_security_test.py` `scrub_text()` & `capsule-us doctor` redact credentials, host paths, and non-RFC5737 public IPv4 literals; `--offline-only` (`PARTIAL`) fails closed with exit code `2` unless `--allow-partial-exit-zero` is explicitly passed. | `test_attack_13`, `test_attack_14`, `test_attack_17` |
+| **O-04** | Unpinned Docker base image / mutable GitHub Action tag, missing per-image Trivy reports, or stale `N/N` test claims in docs | Automated guard enforces `@sha256` digests on all `Dockerfile` base images, 40-char commit SHAs on all GitHub Actions, full 3-image SBOM + `os,library` Trivy outputs, and exact `36/36` parity across active docs/Makefile/CI. | `test_supply_chain_digest_and_sha_pins_in_dockerfiles_and_ci`, `test_documented_test_counts_match_suite_discovery` |
 
 ---
 

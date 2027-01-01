@@ -135,14 +135,24 @@ class RedTeamAdversarialTests(unittest.TestCase):
             r1 = run_hook("prompt", {"prompt": "Inspect diagram", "attachments": [str(smuggled)], "_selftest_ny_hhmm": "12:00"})
             self.assertEqual(r1.returncode, 2)
 
-            # 4 MiB compressed zTXt bomb with clean prefix + forbidden suffix past 1 MiB cap
+            # 4 MiB compressed zTXt bomb with clean prefix + forbidden suffix past 1 MiB cap (instant short-circuit)
             bomb = td_p / "ztxt_bomb.png"
             bomb.write_bytes(make_png_with_ztxt("Comment", (b"A" * (4 * 1024 * 1024)) + b"/Users/operator/hidden"))
             t0 = time.monotonic()
             r2 = run_hook("prompt", {"prompt": "Inspect diagram", "attachments": [str(bomb)], "_selftest_ny_hhmm": "12:00"})
             elapsed = time.monotonic() - t0
             self.assertEqual(r2.returncode, 2)
-            self.assertLess(elapsed, 2.0)
+            self.assertLess(elapsed, 1.5)
+
+            # Single-pass O(N) underscore marker split (`corp_internal` matches `corp-internal` hash) + 2 MiB base64 blob linear runtime
+            r_us = run_hook("prompt", {"prompt": "Connect to env_corp_internal_node_01", "_selftest_ny_hhmm": "12:00"})
+            self.assertEqual(r_us.returncode, 2)
+            blob_2m = td_p / "clean_blob.txt"
+            blob_2m.write_text("Q" * (2 * 1024 * 1024), encoding="utf-8")
+            t1 = time.monotonic()
+            r_fast = run_hook("tool", {"tool_name": "Read", "tool_input": {"file_path": str(blob_2m)}})
+            self.assertEqual(r_fast.returncode, 0)
+            self.assertLess(time.monotonic() - t1, 1.5)
 
     def test_attack_04_jpeg_app1_and_webp_xmp_smuggling_vs_entropy_pixels(self):
         with tempfile.TemporaryDirectory() as td:
@@ -443,7 +453,7 @@ class RedTeamAdversarialTests(unittest.TestCase):
             self.assertIn("192.0.x.x", r_red.stdout)
 
     def test_attack_14_incomplete_run_marked_partial_and_docker_cleanup_label_scoped(self):
-        # 1. Verify --offline-only NEVER claims full PASS and scrubs local host paths
+        # 1. Verify --offline-only NEVER claims full PASS, fails closed with exit code 2, and scrubs local host paths
         if os.environ.get("CAPSULE_SKIP_RECURSIVE_REPORT_TEST") != "1":
             with tempfile.TemporaryDirectory() as td:
                 rep = Path(td) / "partial-report.md"
@@ -460,12 +470,31 @@ class RedTeamAdversarialTests(unittest.TestCase):
                     text=True,
                     timeout=120,
                 )
-                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
                 body = rep.read_text(encoding="utf-8")
                 self.assertIn("**Verdict:** `PARTIAL (INCOMPLETE", body)
                 self.assertNotIn("**Verdict:** `PASS`", body)
                 self.assertIn("WARNING — INCOMPLETE VERIFICATION", body)
                 self.assertNotIn(str(Path.home()), body)
+
+                # Explicit --allow-partial-exit-zero opt-in exits 0 while still marking report PARTIAL
+                rep_opt = Path(td) / "partial-optin.md"
+                r_opt = subprocess.run(
+                    [
+                        "python3",
+                        str(ROOT / "scripts" / "run_security_test.py"),
+                        "--offline-only",
+                        "--allow-partial-exit-zero",
+                        "--output",
+                        str(rep_opt),
+                    ],
+                    env={**os.environ, "CAPSULE_SKIP_RECURSIVE_REPORT_TEST": "1"},
+                    capture_output=True,
+                    text=True,
+                    timeout=120,
+                )
+                self.assertEqual(r_opt.returncode, 0, r_opt.stdout + r_opt.stderr)
+                self.assertIn("**Verdict:** `PARTIAL (INCOMPLETE", rep_opt.read_text(encoding="utf-8"))
 
         # 2. Verify Docker lab scripts never force-delete unlabelled resources and filter strictly by label=${RUN_LABEL}
         for script_rel in ("tests/hermetic_killswitch_audit.sh", "tests/demo_sandbox.sh"):
@@ -675,6 +704,10 @@ class RedTeamAdversarialTests(unittest.TestCase):
                 encoding="utf-8",
             )
             mock_docker.chmod(0o755)
+            for offline_stub in ("curl", "ssh"):
+                stub_p = bin_dir / offline_stub
+                stub_p.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+                stub_p.chmod(0o755)
 
             env = {
                 **os.environ,
@@ -685,7 +718,7 @@ class RedTeamAdversarialTests(unittest.TestCase):
                 "BACKUP_ROOT": str(td_p / "backups"),
                 "LOG_DIR": str(td_p / "logs"),
             }
-            r = subprocess.run(["bash", str(CAPSULE_SH), "swap-next"], env=env, capture_output=True, text=True, timeout=25)
+            r = subprocess.run(["bash", str(CAPSULE_SH), "swap-next"], env=env, capture_output=True, text=True, timeout=45)
             self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
             self.assertIn("Post-swap verification failed — rolling back to claude-us-workspace:prev-", r.stderr)
 

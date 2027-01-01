@@ -2,7 +2,7 @@
 
 ## 1. Threat Model & Scope Matrix
 
-**AI Capsule** (`v1.5.2`) is a fail-closed local container boundary, kernel network router, and workspace hygiene suite for running interactive AI CLI agents and a companion isolated browser on macOS.
+**AI Capsule** (`v1.5.3`) is a fail-closed local container boundary, kernel network router, and workspace hygiene suite for running interactive AI CLI agents and a companion isolated browser on macOS.
 
 For the complete 22-vector control-to-test mapping across network fault injection, capability/socket boundaries, CLI env existence checks, and content/git evasions, see **[`docs/BYPASS_MATRIX.md`](docs/BYPASS_MATRIX.md)**.
 
@@ -61,7 +61,7 @@ This launches a disposable headless profile over `127.0.0.1:18085` to assert `na
 ### Supply-Chain Integrity Controls
 - **Digest-Pinned Container Base Images:** Every `FROM` and `COPY --from` image across `containers/*/Dockerfile` is pinned to an immutable `@sha256` manifest digest, and Xray release archives enforce mandatory `sha256sum -c -` verification.
 - **SHA-Pinned CI Workflows:** Every GitHub Action in `.github/workflows/ci.yml` is pinned to a 40-character immutable commit SHA (`contents: read` least-privilege token), enforced automatically on every run by `test_supply_chain_digest_and_sha_pins_in_dockerfiles_and_ci`.
-- **SPDX SBOMs & Trivy Vulnerability Gates:** Every CI build generates SPDX JSON SBOMs (`sbom-{gateway,tproxy,workspace}.spdx.json`), gates on unpatched `CRITICAL` OS CVEs via `aquasecurity/trivy-action`, and publishes the SBOM + advisory bundle as downloadable workflow artifacts.
+- **SPDX SBOMs, Full 3-Image Trivy Reports & Verified GitHub Releases:** Every CI build generates SPDX JSON SBOMs (`sbom-{gateway,tproxy,workspace}.spdx.json`), gates on unpatched `CRITICAL` OS CVEs, and emits full `os,library` vulnerability scan tables across **all three** container images (`trivy-{gateway,tproxy,workspace}-advisories.txt`). Tagged releases (`v*`) automatically publish an official GitHub Release via `github-actions[bot]` attaching `SHA256SUMS.txt`, all three SPDX SBOMs, all three Trivy reports, and both Linux + macOS verification reports only after all CI jobs pass.
 
 ### Platform Verification Matrix (What Cloud CI Proves vs. Local `macOS + Docker Desktop`)
 
@@ -69,9 +69,9 @@ Because GitHub-hosted macOS cloud VMs (`macos-26-intel` / `macos-latest`) do not
 
 | Environment | What Is Automatically Verified | Explicit Boundary / Limitation |
 | :--- | :--- | :--- |
-| **GitHub CI: Native `macOS 26`** | Native macOS host scripts under stock `/bin/bash 3.2.57`, `plutil -lint` LaunchAgent validation, `capsule-us-browser --init-only` hardened Chrome profile generation, live `age` (`X25519` + `v1.4 PQ`) encrypt/restore & tamper-abort tests, `swap-next` automatic rollback, secret redaction, doc-to-test count parity (`36/36`), `capsule-us doctor`, and `PARTIAL` report honesty. | Does **not** boot Linux containers inside the cloud macOS runner (no nested Docker Desktop VM). |
-| **GitHub CI: `ubuntu-latest` (`x86_64`)** | Full 3-image Docker build, `make demo`, `36/36` unit/Red-Team/operational regressions, live 5-container shared-netns `TPROXY`, `CapEff=0`, `NoNewPrivs=1`, `SOCK_DGRAM` UDP canary (`0` leaked datagrams), dual `pkill -x xray` `nftables` fault injection (`8/8 PASS`), SPDX SBOM generation, and Trivy CVE gates. | Runs against native Linux kernel `netfilter` rather than Docker Desktop's macOS LinuxKit VM hypervisor. |
-| **Local `macOS + Docker Desktop` (`make security-test` / `make e2e`)** | Certifies the combined macOS host + Docker Desktop LinuxKit VM (`arm64`/`x86_64`) + live `:18085` companion Chrome `SingletonSocket` contour + configured upstream `SOCKS5` / `VLESS + REALITY` egress (`28/28` + `36/36` + `8/8`). | Requires operator or reviewer execution on a physical or dedicated macOS machine with Docker Desktop running. |
+| **GitHub CI: Native `macOS 26`** | Native macOS host scripts under stock `/bin/bash 3.2.57`, `plutil -lint` LaunchAgent validation, `capsule-us-browser --init-only` hardened Chrome profile generation, live `age` (`X25519` + `v1.4 PQ`) encrypt/restore & tamper-abort tests, `swap-next` automatic rollback, secret redaction, doc-to-test count parity (`36/36`), `capsule-us doctor`, and fail-closed `exit 2` on `PARTIAL` (`--offline-only`) reports. | Does **not** boot Linux containers inside the cloud macOS runner (no nested Docker Desktop VM). |
+| **GitHub CI: `ubuntu-latest` (`x86_64`)** | Full 3-image Docker build, `make demo`, `36/36` unit/Red-Team/operational regressions, live 5-container shared-netns `TPROXY`, `CapEff=0`, `NoNewPrivs=1`, `SOCK_DGRAM` UDP canary (`0` leaked datagrams), dual `pkill -x xray` `nftables` fault injection (`8/8 PASS`), SPDX SBOMs, and full `os,library` Trivy scans for all 3 images. | Runs against native Linux kernel `netfilter` rather than Docker Desktop's macOS LinuxKit VM hypervisor. |
+| **Local `macOS + Docker Desktop` (`make security-test` / `make e2e`)** | Certifies the combined macOS host + Docker Desktop LinuxKit VM (`arm64`/`x86_64`) + live `:18085` companion Chrome `SingletonSocket` contour + configured upstream `SOCKS5` / `VLESS + REALITY` egress (`28/28` + `36/36` + `8/8`). Baseline physical `macOS (arm64)` + `Docker Desktop` report committed at [`docs/VERIFIED_MACOS_ARM64_REPORT.md`](docs/VERIFIED_MACOS_ARM64_REPORT.md). | Requires operator or reviewer execution on a physical or dedicated macOS machine with Docker Desktop running. |
 
 ### Independent Reviewer Reproduction Protocol (Zero Relay, Zero Tokens)
 
@@ -88,7 +88,7 @@ make test
 ./bin/capsule-us doctor
 
 # 4. Full regression suite (lint + 36/36 unit/Red-Team + 8/8 live Docker kill-switch & UDP canary lab)
-#    Emits a zero-secret, shareable report to logs/security-verification-report.md (marks incomplete runs PARTIAL)
+#    Emits a zero-secret, shareable report to logs/security-verification-report.md (exits 2 on incomplete --offline-only runs)
 make security-test
 
 # 5. Live upstream E2E + active `pkill -x xray` verification (once upstream relay/SOCKS5 is configured)

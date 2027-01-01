@@ -87,6 +87,11 @@ def main() -> int:
         help="Output Markdown report path (default: logs/security-verification-report.md)",
     )
     ap.add_argument("--offline-only", action="store_true", help="Skip live Docker hermetic container lab")
+    ap.add_argument(
+        "--allow-partial-exit-zero",
+        action="store_true",
+        help="Return exit code 0 instead of 2 when stages are skipped (--offline-only)",
+    )
     args = ap.parse_args()
 
     now_utc = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
@@ -100,8 +105,9 @@ def main() -> int:
     docker_summary = dk_ver if docker_ready else "not_running (offline mode)"
 
     xray_ver = "n/a"
+    img_tag = os.environ.get("CAPSULE_LAB_IMAGE_TAG", "local").strip() or "local"
     if docker_ready:
-        rc_xr, xr_out = cmd_out(["docker", "run", "--rm", "--network", "none", "--entrypoint", "xray", "claude-us-gateway:local", "version"])
+        rc_xr, xr_out = cmd_out(["docker", "run", "--rm", "--network", "none", "--entrypoint", "xray", f"claude-us-gateway:{img_tag}", "version"])
         if rc_xr == 0 and xr_out:
             xray_ver = xr_out.splitlines()[0].strip()
 
@@ -142,6 +148,7 @@ def main() -> int:
         "",
         f"- **Verdict:** `{verdict}`",
         f"- **Completeness:** `{'INCOMPLETE (offline checks only — kernel nftables/TPROXY/pkill-xray NOT executed)' if has_skips else 'FULL (offline + live 5-container Docker fault-injection lab)'}`",
+        "- **Exit Code Semantics:** `0 = PASS (full)`, `1 = FAIL`, `2 = PARTIAL (incomplete / --offline-only)`",
         f"- **Generated:** `{now_utc}`",
         f"- **Git Revision:** `{git_rev}`",
         f"- **Host OS:** `{os_info}`",
@@ -195,7 +202,11 @@ def main() -> int:
         st = "PASS" if (rc == 0 and not scope.startswith("SKIPPED")) else ("SKIP" if scope.startswith("SKIPPED") else "FAIL")
         print(f"  [{st}] {title}: {scope}")
     print(f"Report written (zero secrets): {rel_out}")
-    return 0 if overall_ok else 1
+    if not overall_ok:
+        return 1
+    if has_skips and not args.allow_partial_exit_zero:
+        return 2
+    return 0
 
 
 if __name__ == "__main__":
