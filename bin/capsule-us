@@ -57,14 +57,18 @@ is_running() {
 
 ensure_docker_daemon_ready() {
   if ! docker info >/dev/null 2>&1; then
-    echo -e "${CYAN}Docker Desktop is starting — waiting up to 45s...${NC}" >&2
-    open -gj -a /Applications/Docker.app >/dev/null 2>&1 || open -gj -a Docker >/dev/null 2>&1 || true
-    local d_wait=0
-    while ! docker info >/dev/null 2>&1; do
-      (( d_wait >= 45 )) && abort_killswitch "Docker Desktop daemon did not become ready within 45s!"
-      sleep 1
-      d_wait=$((d_wait + 1))
-    done
+    if [[ "$(uname -s)" == "Darwin" ]]; then
+      echo -e "${CYAN}Docker Desktop is starting — waiting up to 45s...${NC}" >&2
+      open -gj -a /Applications/Docker.app >/dev/null 2>&1 || open -gj -a Docker >/dev/null 2>&1 || true
+      local d_wait=0
+      while ! docker info >/dev/null 2>&1; do
+        (( d_wait >= 45 )) && abort_killswitch "Docker Desktop daemon did not become ready within 45s!"
+        sleep 1
+        d_wait=$((d_wait + 1))
+      done
+    else
+      abort_killswitch "Docker Engine daemon is not reachable (start with: sudo systemctl start docker, or ensure your user has permission for /var/run/docker.sock)."
+    fi
   fi
 }
 
@@ -700,11 +704,15 @@ preflight_check() {
   echo -e "${GREEN}${BOLD}AI Capsule Active${NC} | IP: ${BOLD}${ip}${NC} (${city}, ${org}) | TZ: America/New_York (${tz}) | Kill Switch: ${GREEN}${BOLD}ARMED${NC}"
 
   if [[ -n "$RELAY_ENTRY_IP" ]]; then
-    local r_if
-    r_if="$(/sbin/route -n get "$RELAY_ENTRY_IP" 2>/dev/null | awk '/interface:/ {print $2; exit}' || true)"
-    if [[ "$r_if" == utun* ]]; then
+    local r_if=""
+    if [[ "$(uname -s)" == "Darwin" && -x /sbin/route ]]; then
+      r_if="$(/sbin/route -n get "$RELAY_ENTRY_IP" 2>/dev/null | awk '/interface:/ {print $2; exit}' || true)"
+    elif command -v ip >/dev/null 2>&1; then
+      r_if="$(ip route get "$RELAY_ENTRY_IP" 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}' || true)"
+    fi
+    if [[ "$r_if" == utun* || "$r_if" == tun* || "$r_if" == tap* || "$r_if" == wg* || "$r_if" == tailscale* ]]; then
       if [[ "${CLAUDE_US_ALLOW_LOOP_ONCE:-0}" == "1" ]]; then
-        echo -e "${YELLOW}Relay route WARN (override): ${RELAY_ENTRY_IP} goes via ${r_if} (not physical en*) — double-tunnel loop risk.${NC}" >&2
+        echo -e "${YELLOW}Relay route WARN (override): ${RELAY_ENTRY_IP} goes via ${r_if} (virtual tunnel interface) — double-tunnel loop risk.${NC}" >&2
       else
         abort_killswitch "Relay entry ${RELAY_ENTRY_IP} is routed via ${r_if} (host tunnel loop). Add ${RELAY_ENTRY_IP}/32 -> DIRECT in your host routing client (override once: CLAUDE_US_ALLOW_LOOP_ONCE=1)."
       fi
@@ -1182,22 +1190,35 @@ run_doctor() {
   doc_fail() { echo -e "  ${RED}FAIL${NC}  $1: $2"; echo -e "        ${YELLOW}-> Fix:${NC}  $3"; issues=$((issues + 1)); }
 
   echo -e "\n${BOLD}[1/3] Host Toolchain & Optional Contours${NC}"
+  local pkg_install_hint="brew install"
+  [[ "$(uname -s)" == "Linux" ]] && pkg_install_hint="sudo apt-get install -y"
   for req_bin in python3 jq curl docker; do
     if command -v "$req_bin" >/dev/null 2>&1; then
       doc_ok "Required binary '${req_bin}'" "$(command -v "$req_bin")"
     else
-      doc_fail "Required binary '${req_bin}'" "not found in PATH" "Install '${req_bin}' (e.g., brew install ${req_bin})"
+      doc_fail "Required binary '${req_bin}'" "not found in PATH" "Install '${req_bin}' (e.g., ${pkg_install_hint} ${req_bin})"
     fi
   done
   if command -v age >/dev/null 2>&1; then
     doc_ok "Optional backup cipher 'age'" "$(command -v age)"
   else
-    doc_warn "Optional backup cipher 'age'" "not installed (encrypted backups unavailable)" "brew install age"
+    doc_warn "Optional backup cipher 'age'" "not installed (encrypted backups unavailable)" "${pkg_install_hint} age"
   fi
+  local detected_chrome=""
   if [[ -x "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" ]]; then
-    doc_ok "Optional companion Chrome" "/Applications/Google Chrome.app"
+    detected_chrome="/Applications/Google Chrome.app"
   else
-    doc_warn "Optional companion Chrome" "not installed (CLI sandbox works without it)" "Install Google Chrome if you need 1-click OAuth / web contour"
+    for cb in google-chrome google-chrome-stable chromium chromium-browser; do
+      if command -v "$cb" >/dev/null 2>&1; then
+        detected_chrome="$(command -v "$cb")"
+        break
+      fi
+    done
+  fi
+  if [[ -n "$detected_chrome" ]]; then
+    doc_ok "Optional companion Chrome/Chromium" "$detected_chrome"
+  else
+    doc_warn "Optional companion Chrome/Chromium" "not installed (CLI sandbox works without it)" "Install Google Chrome or Chromium if you need 1-click OAuth / web contour"
   fi
 
   echo -e "\n${BOLD}[2/3] Sandbox Configuration, Identity & Airlock (Zero-Secret Output)${NC}"

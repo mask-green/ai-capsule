@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/hero-banner.svg" alt="AI Capsule — 7-Layer Zero-Trust Container Sandbox for macOS" width="100%"/>
+  <img src="assets/hero-banner.svg" alt="AI Capsule — 7-Layer Fail-Closed Container Sandbox for macOS & Linux" width="100%"/>
 </p>
 
 <p align="center">
@@ -8,11 +8,13 @@
   <a href="tests/hermetic_killswitch_audit.sh"><img src="https://img.shields.io/badge/hermetic%20kill--switch%20lab-8%2F8%20passing-10b981" alt="Hermetic Kill-Switch Lab 8/8 Passing"/></a>
   <a href="docs/AUDIT_28_CHECKS.md"><img src="https://img.shields.io/badge/security%20audit-28%2F28%20invariants-10b981" alt="28/28 Invariants"/></a>
   <a href="SECURITY.md"><img src="https://img.shields.io/badge/threat%20model-documented-6366f1" alt="Threat Model Documented"/></a>
-  <a href="#quickstart"><img src="https://img.shields.io/badge/platform-macOS%20(arm64%20%2F%20x86__64)-0f172a" alt="macOS"/></a>
+  <a href="#quickstart"><img src="https://img.shields.io/badge/platform-macOS%20%7C%20Linux%20(arm64%20%2F%20x86__64)-0f172a" alt="macOS and Linux"/></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-3b82f6.svg" alt="MIT License"/></a>
 </p>
 
-**AI Capsule** is a 7-layer, fail-closed container sandbox, kernel network boundary, and workspace hygiene suite for macOS. It runs interactive AI CLI agents (such as `Claude Code`) and a companion isolated Chrome contour with **dual `nftables` kill switches**, **shared-netns kernel `TPROXY` (`zero *_PROXY` env vars)**, **tunnel-aligned TCP DNS**, **existence-checked CLI binary wrappers**, and **structural EXIF/git airlock guards**.
+**AI Capsule** is a 7-layer, fail-closed container sandbox, kernel network boundary, and workspace hygiene suite for **macOS** and **Linux**. It runs interactive AI CLI agents (such as `Claude Code`) and an optional isolated Chrome/Chromium contour with **dual `nftables` kill switches**, **shared-netns kernel `TPROXY` (`zero *_PROXY` env vars)**, **tunnel-aligned TCP DNS**, **existence-checked CLI binary wrappers**, and **structural EXIF/git airlock guards**.
+
+> **Cross-Platform Parity (`macOS` + `Linux`):** The entire 3-container core (`gateway`, `workspace`, `tproxy`), kernel `TPROXY` + dual `nftables` `policy drop` kill switches, pre-launch `.git`/EXIF Airlock, CLI & hook guards, `age`-encrypted backup/restore (`CAPSULE_AGE_IDENTITY_FILE` on Linux / Keychain on macOS), `./bin/capsule-us doctor`, `./bin/capsule-us check --core` (25 core invariants), `make demo`, and `make security-test` run natively on both **Linux (`Docker Engine`)** and **macOS (`Docker Desktop`)**. On **macOS**, `capsule-us check` adds 3 host-specific checks (`28/28` total: macOS Keychain integration, iCloud Private Relay detection, and `/Applications` native desktop guard).
 
 ---
 
@@ -92,10 +94,10 @@ Full write-up: **[`docs/RESEARCH_FINDINGS.md`](docs/RESEARCH_FINDINGS.md)**
 
 ```mermaid
 flowchart LR
-  subgraph Host["macOS Host"]
+  subgraph Host["macOS / Linux Host"]
     Airlock["Airlock Directory (Pre-Flight Hygiene Scan)"]
-    Browser["Sterile Chrome (DoH=off, WebRTC UDP=off, Geo=blocked)"]
-    Keychain["macOS Keychain (age Private Identity)"]
+    Browser["Sterile Chrome/Chromium (DoH=off, WebRTC UDP=off, Geo=blocked)"]
+    Keychain["macOS Keychain or 0600 age Identity"]
   end
 
   subgraph Docker["Isolated Docker Networks (IPv6 Disabled)"]
@@ -133,7 +135,7 @@ flowchart LR
 | **L4. CLI Binary Wrapper** | `containers/workspace/claude-cli-guard` | Wraps `claude-real` to block 80+ hidden telemetry/gateway/runner/cowork env overrides **by key existence** (`${!var+x}`), blocks headless flags (`-p`, `--print`, `--sdk-url`, non-TTY `stdin`), enforces MCP/plugin minimalism, shields active OAuth tokens from accidental logout, and guards single-instance concurrency & daytime NY hours. |
 | **L5. In-Session Content Hook** | `containers/workspace/content-guard.py` | Hooks `UserPromptSubmit` and `PreToolUse` (`Read\|Write\|Edit\|MultiEdit\|NotebookEdit\|Bash\|SendFeedback`). Blocks non-policy scripts, `\u04xx` escapes, host paths, salted SHA-256 infrastructure hashes (zero plaintext markers in `/home/dev`), PNG/JPEG/WebP metadata chunks, nested `claude-real -p` bypasses, and self-tampering. |
 | **L6. Sterile Browser Contour** | `bin/capsule-us-browser` | Pre-verifies `127.0.0.1:18085` egress IP before opening a window. Launches isolated Chrome via clean `env -i` and 2-phase `SingletonSocket` startup with `--host-resolver-rules=MAP * ~NOTFOUND`, `DoH=off`, `--disable-quic`, `disable_non_proxied_udp`, `geolocation=2`, `MediaRouter=off`, and zero CDP flags (`navigator.webdriver === false`). |
-| **L7. Continuous 28/28 Audit & `age` Vault** | `bin/capsule-us` & `bin/capsule-us-daily-audit` | 28-point invariant audit, remote 4-DB IP reputation vetting (`ipquery.io`, `proxycheck.io`, `ip-api.com`, `scamalytics.com` with `>= 3/4` fail-closed consensus), offline staged upgrades (`stage-next` with 26 `--network none` assertions + Bun symbol-table diffing), and `age`-encrypted identity backups backed by macOS Keychain. |
+| **L7. Continuous 28/28 Audit & `age` Vault** | `bin/capsule-us` & `bin/capsule-us-daily-audit` | 28-point invariant audit (`--core` for Linux/headless), remote 4-DB IP reputation vetting (`ipquery.io`, `proxycheck.io`, `ip-api.com`, `scamalytics.com` with `>= 3/4` fail-closed consensus), offline staged upgrades (`stage-next` with 26 `--network none` assertions + Bun symbol-table diffing), and `age`-encrypted identity backups backed by macOS Keychain or a `0600` keyfile on Linux. |
 
 ---
 
@@ -192,10 +194,10 @@ ai-capsule/
 ## Quickstart
 
 ### Prerequisites
-- **macOS 14+** (`Apple Silicon arm64` or `Intel x86_64`)
-- **Docker Desktop** (or compatible Linux VM runtime with `nftables` & `TPROXY` kernel support)
-- **Python 3.9+** (works out of the box with stock macOS Xcode `/usr/bin/python3` and `/bin/bash` 3.2), `jq`, `curl`, and [`age`](https://github.com/FiloSottile/age) (`brew install jq age`)
-- **Google Chrome** installed at `/Applications/Google Chrome.app` (for the companion browser contour)
+- **Host OS & Container Runtime (either platform):**
+  - **Linux (`Ubuntu 22.04+ / Debian 12+ / Fedora`, `x86_64` or `arm64`, kernel `5.10+`):** **Docker Engine** + `docker compose` plugin (`nftables` & `TPROXY` kernel modules enabled). Install tools: `sudo apt-get install -y python3 jq curl age`
+  - **macOS `14+` (`Apple Silicon arm64` or `Intel x86_64`):** **Docker Desktop** (LinuxKit VM provides `nftables` & `TPROXY`). Works with stock Xcode `/usr/bin/python3` (`3.9+`) and `/bin/bash` (`3.2`). Install tools: `brew install jq age`
+- **Optional Companion Browser:** Google Chrome (`/Applications/Google Chrome.app` on macOS, or `google-chrome` / `chromium` on desktop Linux; headless/SSH Linux servers work cleanly without a browser via `./bin/capsule-us check --core`)
 - **Upstream Egress (choose either mode):**
   - **60-Second Direct `SOCKS5` Mode:** Any dedicated `SOCKS5` proxy IPv4:port or host `ssh -D` tunnel ([`config/relay-socks5.example.json`](config/relay-socks5.example.json)) — zero relay server setup required.
   - **Production `VLESS + REALITY` Mode:** Dedicated upstream relay bound 1:1 to a clean residential ISP IPv4 address ([`config/relay-client.example.json`](config/relay-client.example.json) & [`relay/`](relay/)).
@@ -232,7 +234,10 @@ python3 scripts/init_identity.py --markers my-corp-domain internal-bastion 203.0
 ```bash
 make build
 make up
-make check
+
+# Full 28/28 audit (macOS with companion Chrome) or 25-point core container/kernel audit (Linux / headless)
+./bin/capsule-us check          # macOS full contour
+./bin/capsule-us check --core   # Linux or headless core-only audit
 ```
 
 ### 4. Interactive Usage & Safe 1-Click OAuth Flow
@@ -249,13 +254,22 @@ make check
 
 > **Companion Browser Hygiene (`Sift`):** `claude.ai` runs active client-side fraud telemetry (`Sift`, e.g. `s-122.js`) that fingerprints screen geometry, timezone, and WebGL/audio rendering. Keep a single native, extension-free (`ext=0`) browser profile per account—do not block anti-fraud scripts, do not force `SwiftShader`/WebGL spoofing, and never mix multiple accounts in the same profile (see [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md#6-companion-browser-contour--active-web-anti-fraud-sift)).
 
-### 5. Configure `age` Keychain Identity Backups
+### 5. Configure `age` Encrypted Identity Backups (`macOS Keychain` or `Linux 0600 Keyfile`)
 ```bash
+# macOS: store private age key inside macOS login Keychain
 age-keygen 2>/dev/null | awk '
   /^# public key:/ { print $4 > ".backup-age.pub" }
   /^AGE-SECRET-KEY-/ { system("security add-generic-password -U -a \"$USER\" -s capsule-backup-age -w \"" $0 "\"") }
 '
-# Create an encrypted offline backup & verify restore round-trip
+
+# Linux: store private age key in a 0600 file outside the repository
+mkdir -p ~/.config/ai-capsule && chmod 700 ~/.config/ai-capsule
+age-keygen -o ~/.config/ai-capsule/age.key 2>/dev/null
+chmod 600 ~/.config/ai-capsule/age.key
+awk '/^# public key:/ { print $4 }' ~/.config/ai-capsule/age.key > .backup-age.pub
+export CAPSULE_AGE_IDENTITY_FILE="$HOME/.config/ai-capsule/age.key"
+
+# Create an encrypted offline backup & verify fail-closed restore round-trip
 ./bin/capsule-us backup
 ./bin/capsule-us restore backups/capsule-identity-<timestamp>
 ```

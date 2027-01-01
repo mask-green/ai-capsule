@@ -1,5 +1,5 @@
 cff-version: 1.2.0
-title: "AI Capsule: 7-Layer Zero-Trust Container Sandbox & 28/28 Hygiene Suite for macOS"
+title: "AI Capsule: 7-Layer Fail-Closed Container Sandbox & Hygiene Suite for macOS & Linux"
 message: "If you reference AI Capsule or its empirical CLI/network findings, please cite it using the metadata below."
 type: software
 authors:
@@ -13,6 +13,7 @@ date-released: "2026-12-31"
 keywords:
   - zero-trust
   - sandbox
+  - linux
   - macos
   - nftables
   - tproxy

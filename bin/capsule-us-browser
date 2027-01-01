@@ -18,7 +18,19 @@ fi
 
 CAPSULE_DIR="${CAPSULE_DIR:-$DEFAULT_CAPSULE_DIR}"
 PROJECTS_DIR="${PROJECTS_DIR:-${CAPSULE_DIR}/projects}"
-CHROME_BIN="${CHROME_BIN:-/Applications/Google Chrome.app/Contents/MacOS/Google Chrome}"
+if [[ -z "${CHROME_BIN:-}" ]]; then
+  if [[ -x "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" ]]; then
+    CHROME_BIN="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+  else
+    for _cand_cb in google-chrome google-chrome-stable chromium chromium-browser; do
+      if command -v "$_cand_cb" >/dev/null 2>&1; then
+        CHROME_BIN="$(command -v "$_cand_cb")"
+        break
+      fi
+    done
+    CHROME_BIN="${CHROME_BIN:-/Applications/Google Chrome.app/Contents/MacOS/Google Chrome}"
+  fi
+fi
 DEFAULT_PROFILE_DIR="${CAPSULE_DIR}/browser-profile"
 PROXY_HOST="127.0.0.1"
 PROXY_PORT="${BROWSER_SOCKS_PORT:-18085}"

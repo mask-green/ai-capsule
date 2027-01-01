@@ -2,7 +2,7 @@
 
 ## 1. Threat Model & Scope Matrix
 
-**AI Capsule** (`v1.5.3`) is a fail-closed local container boundary, kernel network router, and workspace hygiene suite for running interactive AI CLI agents and a companion isolated browser on macOS.
+**AI Capsule** (`v1.5.3`) is a fail-closed local container boundary, kernel network router, and workspace hygiene suite for running interactive AI CLI agents and an optional companion isolated browser on **macOS** and **Linux**.
 
 For the complete 22-vector control-to-test mapping across network fault injection, capability/socket boundaries, CLI env existence checks, and content/git evasions, see **[`docs/BYPASS_MATRIX.md`](docs/BYPASS_MATRIX.md)**.
 
@@ -24,8 +24,8 @@ In accordance with defense-in-depth engineering practice, AI Capsule distinguish
 
 | Boundary | What AI Capsule Trusts | What AI Capsule Enforces & Limits |
 | :--- | :--- | :--- |
-| **1. macOS Host** | Host kernel integrity, user account & unlocked Keychain (`capsule-backup-age`), `/Applications/Google Chrome.app` binary, and operator curation of `PROJECTS_DIR`. | Pre-launch Airlock (`#11`) blocks host paths, localized filenames, EXIF/XMP metadata, `.git` RCE directives, and unapproved git remotes before mount; `capsule-us-browser` runs in an isolated `--user-data-dir` with clean `env -i` and `DoH=off` / `WebRTC UDP=off`. |
-| **2. Docker Desktop Linux VM** | LinuxKit VM hypervisor & kernel netfilter/namespace isolation (`Virtualization.framework`). | `workspace` drops all Linux capabilities (`CapEff=0000000000000000`, `NoNewPrivs=1`, `UID 501`), mounts zero Docker/host UNIX sockets, has zero host ports, and attaches solely to `claude_us_internal` (`internal: true`). `CAP_NET_ADMIN` is isolated in `tproxy` and `gateway` (`read_only: true`). |
+| **1. Host OS (`macOS` or `Linux`)** | Host kernel integrity, user account & secret storage (macOS Keychain `capsule-backup-age` or Linux `0600` `CAPSULE_AGE_IDENTITY_FILE`), host Chrome/Chromium binary (if used), and operator curation of `PROJECTS_DIR`. | Pre-launch Airlock (`#11`) blocks host paths, localized filenames, EXIF/XMP metadata, `.git` RCE directives, and unapproved git remotes before mount; `capsule-us-browser` runs in an isolated `--user-data-dir` with clean `env -i` and `DoH=off` / `WebRTC UDP=off`. |
+| **2. Container Kernel (`Linux Docker Engine` or `macOS Docker Desktop VM`)** | Native Linux kernel `netfilter`/namespaces (on Linux) or LinuxKit VM hypervisor (`Virtualization.framework` on macOS). | `workspace` drops all Linux capabilities (`CapEff=0000000000000000`, `NoNewPrivs=1`, `UID 501`), mounts zero Docker/host UNIX sockets, has zero host ports, and attaches solely to `claude_us_internal` (`internal: true`). `CAP_NET_ADMIN` is isolated in `tproxy` and `gateway` (`read_only: true`). |
 | **3. External Relay / Upstream Proxy** | Availability of the configured upstream endpoint and standard end-to-end TLS (`HTTPS`) certificate verification to destination APIs. | Upstream relay **cannot** read `/workspace` files, `/home/dev` OAuth vaults, or decrypt end-to-end `HTTPS` payloads (it observes only destination IPs/SNI and ciphertext sizes). If upstream egress IP drifts or drops, `ip-pin-watchdog.sh` (60s) and pre-flight IP pinning abort fail-closed; local `gateway` `nftables` prevents any direct-ISP fallback. |
 
 ### Explicit Non-Goals (Out of Scope)
